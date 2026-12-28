@@ -19,7 +19,7 @@ def record(port, seconds):
         print(f"{port}, 115200. Файл: {filename}\nОстановка: Ctrl+C", flush=True)
         start = time.monotonic()
         pending = bytearray()
-        count = 0
+        count = waves = 0
         try:
             while not seconds or time.monotonic() - start < seconds:
                 # Сохраняем неполную строку при тайм-ауте до получения перевода строки.
@@ -32,11 +32,15 @@ def record(port, seconds):
                     continue
                 stamp = datetime.now().isoformat(timespec="milliseconds")
                 log.write(f"{stamp} {line}\n")
-                print(line, flush=True)
+                # Сохраняем полную форму сигнала в журнал, в консоли оставляем только сводку.
+                if line.startswith("WAVE "):
+                    waves += 1
+                else:
+                    print(line, flush=True)
                 count += line.startswith("Fs=")
         except KeyboardInterrupt:
             pass
-        print(f"Строк SavaFFT8: {count}. Сохранено: {filename}")
+        print(f"Строк SavaFFT8: {count}, снимков: {waves}. Сохранено: {filename}")
 
 
 if __name__ == "__main__":

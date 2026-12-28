@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SavaFFT8 • Осциллограммы</title>
+<style>
+body{background:#0b1520;color:#f4fafc;font:22px/1.45 system-ui;margin:3vw auto;width:min(94%,1200px)}
+h1{font-size:clamp(28px,4vw,48px);margin:0}p{color:#c3d6e5;margin:.6em 0}
+input,button,select{font:inherit;max-width:100%;accent-color:#54efc3}
+button,select,input::file-selector-button{background:#21435a;color:white;border:1px solid #78a1ba;padding:.35em .7em;border-radius:8px;cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:4px solid #ffbb61}
+input[type=range]{width:100%;height:44px;margin:0}
+#readout{font-weight:bold;font-size:clamp(26px,4vw,48px);color:#64f3c9;font-variant-numeric:tabular-nums}
+canvas{display:block;width:100%;background:#102537;border-radius:10px}
+[hidden]{display:none}
+.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:15px 0}
+#state{color:#ffd18b}
+</style>
+<h1>SavaFFT8 · Осциллограммы</h1>
+<p>Выберите журнал из папки logs. Данные обрабатываются на этом компьютере.</p>
+<input type="file" id="file" accept=".log,.txt" aria-label="Журнал SavaFFT8">
+<p id="state" role="status"></p>
+<main hidden id="panel">
+  <div class="row"><button id="prev">← Назад</button><button id="next">Вперёд →</button>
+    <span id="counter"></span>
+    <label>Отсчёты <select id="width"><option>512</option><option>128</option><option>64</option><option>32</option></select></label>
+  </div>
+  <input id="frame" aria-label="Номер снимка" type="range" min="0" value="0">
+  <div id="readout"></div>
+  <p id="detail"></p>
+  <canvas id="graph" width="1200" height="420" aria-label="Уровень АЦП во времени"></canvas>
+  <p id="legend"></p>
+  <canvas id="bands" width="1200" height="240" aria-label="Восемь полос в дБ относительно полной шкалы"></canvas>
+  <p>Внизу — исходные уровни полос в dBFS без экранных порогов. Переход между снимками — клавишами ← и →.</p>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+let frames=[];
+// Привязываем снимок только к непосредственно предшествующему измерению с тем же id.
+function parse(text) {
+  const result=[];
+  let pending=null;
+  for (const line of text.split(/\r?\n/)) {
+    const m=line.match(/Fs=(\d+) ADC=(\d+)\.\.(\d+) mean=([\d.]+) bin=\d+ Hz=([\d.]+) dBFS=([-\d.]+) bands= (.*?) mode=/);
+    if(m){
+      const levels=m[7].trim().split(/\s+/).map(Number);
+      if(levels.length!==8 || !levels.every(Number.isFinite)){pending=null;continue}
+      pending={time:line.slice(11,23),fs:+m[1],low:+m[2],high:+m[3],mean:+m[4],hz:+m[5],db:+m[6],
+        levels,id:line.match(/ id=(\d+)/)?.[1]};
+      result.push(pending);
+    }else if(line.includes("WAVE ")){
+      const match=line.match(/WAVE id=(\d+) data=([0-9A-F]{1536})$/);
+      if(match && pending && pending.id===match[1]){
+        const values=match[2].match(/.../g).map(v=>parseInt(v,16));
+        if(Math.min(...values)===pending.low && Math.max(...values)===pending.high)
+          pending.samples=values;
+      }
+      pending=null;
+    }
+  }
+  return result;
+}
+function draw(){
+  const i=+el('frame').value, f=frames[i];
+  if(!f)return;
+  el('counter').textContent=(i+1)+' / '+frames.length+' · '+f.time;
+  el('readout').textContent=f.hz.toFixed(1)+' Гц   ·   '+f.db.toFixed(1)+' dBFS';
+  el('detail').textContent='АЦП '+f.low+'…'+f.high+'   ·   Среднее '+f.mean+'   ·   Fs '+f.fs+' Гц';
+  const c=el('graph').getContext('2d'), data=f.samples;
+  el('graph').hidden=!data;
+  el('width').disabled=!data;
+  if(data){
+    const n=+el('width').value, top=Math.max(512,Math.ceil(f.high/512)*512);
+    const x=j=>82+1094*j/(n-1),y=v=>368-v*340/top;
+    c.clearRect(0,0,1200,420);c.font='23px system-ui';c.fillStyle='#cee1ed';
+    function segment(x1,y1,x2,y2,color){c.strokeStyle=color;c.lineWidth=1.5;c.beginPath();c.moveTo(x1,y1);c.lineTo(x2,y2);c.stroke()}
+    for(let j=0;j<=4;j++){
+      const v=top*j/4,u=x(j*(n-1)/4);
+      segment(82,y(v),1176,y(v),'#3a5267');c.fillText(v,8,y(v)+7);
+      segment(u,28,u,368,'#3a5267');
+      c.fillText(f.fs?(j*(n-1)*250/f.fs).toFixed(2):Math.round(j*(n-1)/4),u-34,402);
+    }
+    segment(82,y(f.mean),1176,y(f.mean),'#ffbd55');
+    c.beginPath();c.strokeStyle='#64f3c9';c.lineWidth=n>128?2:3;
+    data.slice(0,n).forEach((v,j)=>c.lineTo(x(j),y(v)));c.stroke();
+    data.slice(0,n).forEach((v,j)=>{
+      const edge=v<=2||v>=4093;
+      if(edge||n<=128){c.fillStyle=edge?'#ff785f':'#64f3c9';c.fillRect(x(j)-4,y(v)-4,8,8)}
+    });
+    const count=data.filter(v=>v<=2||v>=4093).length;
+    el('legend').textContent=(f.fs?'Время в мс':'Номер отсчёта')+' · Жёлтая линия — среднее. У края АЦП за весь блок: '+count+' из 512.';
+  }else el('legend').textContent='В этом кадре нет проверенной осциллограммы. Доступны только уровни полос.';
+  const b=el('bands').getContext('2d');b.clearRect(0,0,1200,240);b.font='bold 27px system-ui';b.textAlign='center';
+  f.levels.forEach((v,j)=>{
+    const h=Math.max(1,Math.min(150,(v+60)*2.5)),x=75+j*150;
+    b.fillStyle=v===Math.max(...f.levels)?'#64f3c9':'#78b6ec';b.fillRect(x-53,192-h,106,h);
+    b.fillStyle='white';b.fillText(v.toFixed(1),x,181-h);b.fillText(j+1,x,226);
+  });
+}
+el('file').onchange=async e=>{
+  if(!e.target.files.length)return;
+  frames=parse(await e.target.files[0].text());
+  el('panel').hidden=!frames.length;
+  el('state').textContent='Измерений: '+frames.length+' · Проверенных осциллограмм: '+frames.filter(f=>f.samples).length;
+  el('frame').max=Math.max(0,frames.length-1);el('frame').value=0;draw();
+};
+function step(d){el('frame').value=+el('frame').value+d;draw()}
+el('prev').onclick=()=>step(-1);el('next').onclick=()=>step(1);
+el('frame').oninput=el('width').onchange=draw;
+document.onkeydown=e=>{
+  if(e.target.matches('input,select'))return;
+  if(e.key==='ArrowRight')step(1);
+  if(e.key==='ArrowLeft')step(-1);
+};
+</script>
+</html>
