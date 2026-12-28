@@ -9,6 +9,7 @@
 #include <esp_dsp.h>
 #include <SavaOLED_ESP32.h>
 #include "Fonts/SF_Font_P8.h"
+#include "Fonts/SF_Font_x2_P16.h"
 
 #if !defined(CONFIG_IDF_TARGET_ESP32)
 #error "Выберите классический ESP32 Dev Module для ESP32-WROOM-32D"
@@ -24,6 +25,10 @@ constexpr int BANDS = 8;
 constexpr int LAST_BIN[BANDS] = {2, 5, 11, 22, 44, 87, 143, 192};
 constexpr int TOP_BIN = LAST_BIN[BANDS - 1];
 constexpr float FLOOR_DB = -60.0f;  // Единый нижний предел индикации
+constexpr int KEY_OK = 15, KEY_PLUS = 5, KEY_MINUS = 13;
+// По фону первого прохода на COM8 плюс запас около 9 дБ. Только для столбиков.
+constexpr int NOISE_DB[BANDS] = {-34, -31, -38, -38, -47, -52, -55, -55};
+static int page, gainDb;
 
 SavaOLED_ESP32 oled(128, 64);
 adc_continuous_handle_t adc = nullptr;
@@ -80,13 +85,21 @@ static void checkResult(esp_err_t err, const char *step) {
 }
 
 void setup() {
+  // Передаём снимки через очередь UART. Без неё отправка кадра тормозила бы чтение DMA.
+  Serial.setTxBufferSize(4096);
   Serial.begin(115200);
+  pinMode(KEY_OK, INPUT_PULLUP);
+  pinMode(KEY_PLUS, INPUT_PULLUP);
+  pinMode(KEY_MINUS, INPUT_PULLUP);
   oled.init(400000, 21, 22);  // SDA и SCL по схеме платы v1.3
   oled.font(SF_Font_P8);
   oled.clear();
-  label(0, 12, "FFT 512 / PAIR");
-  label(0, 28, "32 kHz / 8 bands");
+  oled.font(SF_Font_x2_P16);
+  label(0, 8, "SavaFFT8");
+  label(0, 32, "SCOPE 2");
+  oled.font(SF_Font_P8);
   oled.display();
+  delay(800);  // Заставка до запуска АЦП, пока очередь ещё не заполняется
 
   checkResult(dsps_fft2r_init_fc32(nullptr, N), "FFT init");
   // Периодическое окно Ханна. Сумма весов нужна для нормировки амплитуды.
@@ -148,6 +161,136 @@ static int spectrum(float mean, bool pair) {
   return peak;
 }
 
+// Кнопки замыкаются на землю. Обрабатываем только устойчивое нажатие без delay().
+static void buttons(uint32_t now) {
+  static int last, stable;
+  static uint32_t changed;
+  const int key = !digitalRead(KEY_OK) ? 1 : !digitalRead(KEY_PLUS) ? 2 : !digitalRead(KEY_MINUS) ? 3 : 0;
+  if (key != last) {
+    last = key;
+    changed = now;
+  }
+  if (key == stable || now - changed < 35) return;
+  stable = key;
+  if (key == 1) page = (page + 1) % 4;
+  if (page == 0 && key >= 2) gainDb = constrain(gainDb + (key == 2 ? 3 : -3), -18, 18);
+}
+
+// Медиана пяти последовательных оценок только для OLED. Слабый фон не считаем тоном.
+static int displayHz(float hz, float level) {
+  static int ring[5], next;
+  ring[next] = level >= -35 ? (int)lroundf(hz) : 0;
+  next = (next + 1) % 5;
+  int sorted[5];
+  memcpy(sorted, ring, sizeof(sorted));
+  for (int i = 1; i < 5; ++i) {
+    int j = i, value = sorted[i];
+    while (j > 0 && sorted[j - 1] > value) {
+      sorted[j] = sorted[j - 1];
+      --j;
+    }
+    sorted[j] = value;
+  }
+  return sorted[2];
+}
+
+// Семисегментные цифры высотой 24 пикселя. Справа остаётся место под единицы.
+static void largeHz(int hz) {
+  static const uint8_t masks[] = {63, 6, 91, 79, 102, 109, 125, 7, 127, 111};
+  static const uint8_t segments[][4] = {
+    {2,0,12,3}, {13,2,3,10}, {13,12,3,10}, {2,21,12,3},
+    {0,12,3,10}, {0,2,3,10}, {2,10,12,3}
+  };
+  char digits[12];
+  if (hz) snprintf(digits, sizeof(digits), "%d", hz);
+  else strcpy(digits, "---");
+  const int length = strlen(digits);
+  for (int i = 0; i < length; ++i) {
+    const int mask = digits[i] == '-' ? 64 : masks[digits[i] - '0'];
+    for (int s = 0; s < 7; ++s) {
+      if (!(mask & (1 << s))) continue;
+      const auto &r = segments[s];
+      oled.rect(18 * (5 - length + i) + r[0], r[1], r[2], r[3], ADD_UP, FILL);
+    }
+  }
+  oled.font(SF_Font_x2_P16);
+  label(96, 4, "Hz");
+  oled.font(SF_Font_P8);
+}
+
+static void showPage(int hz, float mean, int low, int high, uint32_t rate, bool clipped) {
+  char text[32];
+  oled.clear();
+  const bool loss = overflows || badFrames || timeoutCount;
+  if (page != 3) {
+    largeHz(hz);
+    // Маркеры видны и без чтения мелкого текста: слева потеря данных, справа край АЦП.
+    if (loss) oled.rect(0, 25, 60, 3, ADD_UP, FILL);
+    if (clipped) oled.rect(68, 25, 60, 3, ADD_UP, FILL);
+  }
+  if (page == 0) {
+    // Высота пропорциональна превышению порога. Регулировка не меняет ни АЦП, ни журнал.
+    for (int b = 0; b < BANDS; ++b) {
+      const int h = constrain((int)lroundf(bandDb[b] + gainDb - NOISE_DB[b]), 0, 33);
+      if (h) oled.rect(16*b + 1, 62 - h, 14, h, ADD_UP, FILL);
+      oled.rect(16*b + 1, 63, 14, 1, ADD_UP, FILL);
+    }
+  } else if (page == 1) {
+    // Находим восходящий переход через среднее. Показываем 128 отсчётов (4 мс).
+    // Ноль всегда внизу, верх автоматически округляем до ближайшей ступени 512.
+    int start = 1;
+    while (start < N - 128 && !(samples[(start-1)^1].raw_data <= mean &&
+                               samples[start^1].raw_data > mean)) ++start;
+    const int top = (high / 512 + 1) * 512;
+    int prev = 63;
+    for (int x = 0; x < 128; ++x) {
+      const int y = 63 - (int)samples[(start+x)^1].raw_data * 34 / top;
+      if (x) oled.line(x-1, prev, x, y, ADD_UP);
+      prev = y;
+    }
+  } else if (page == 2) {
+    // Все 192 рабочих бина укладываем в 128 столбцов, сохраняя максимум каждой группы.
+    for (int x = 0; x < 128; ++x) {
+      float best = 0;
+      for (int k = 1 + x * TOP_BIN / 128; k <= (x+1) * TOP_BIN / 128; ++k)
+        best = fmaxf(best, magnitude[k]);
+      const int h = constrain((int)lroundf((decibels(best) - FLOOR_DB) * 35 / 60), 0, 35);
+      if (h) oled.rect(x, 64 - h, 1, h, ADD_UP, FILL);
+    }
+  } else {
+    oled.font(SF_Font_x2_P16);
+    snprintf(text, sizeof(text), "Fs %lu", (unsigned long)rate);
+    label(0, 0, text);
+    snprintf(text, sizeof(text), "Min %d", low);
+    label(0, 16, text);
+    snprintf(text, sizeof(text), "Max %d", high);
+    label(0, 32, text);
+    if (loss || clipped) label(0, 48, loss ? "LOSS" : "CLIP");
+    else {
+      snprintf(text, sizeof(text), "DC %.0f", mean);
+      label(0, 48, text);
+    }
+    oled.font(SF_Font_P8);
+  }
+  oled.display();
+}
+
+// Каждое измерение Serial сопровождается исходным блоком до удаления DC и окна.
+// Три шестнадцатеричные цифры на код АЦП. Порядок PAIR уже восстановлен.
+static void sendWave(uint32_t id) {
+  static const char hex[] = "0123456789ABCDEF";
+  static char data[3*N + 1];
+  for (int i = 0; i < N; ++i) {
+    const unsigned v = samples[i^1].raw_data;
+    data[3*i] = hex[(v >> 8) & 15];
+    data[3*i+1] = hex[(v >> 4) & 15];
+    data[3*i+2] = hex[v & 15];
+  }
+  data[3*N] = '\n';
+  Serial.printf("WAVE id=%lu data=", (unsigned long)id);
+  Serial.write((const uint8_t *)data, sizeof(data));
+}
+
 static void analyze() {
   uint32_t sum = 0;
   int low = 4095, high = 0;
@@ -159,6 +302,7 @@ static void analyze() {
   }
   const float mean = (float)sum / N;
   const uint32_t now = millis();
+  buttons(now);
   static uint32_t lastScreen, lastLog, lastClip;
   const bool logFrame = now - lastLog >= 250;
 
@@ -199,26 +343,10 @@ static void analyze() {
   const uint32_t elapsed = intervalUs;
   const uint32_t rate = elapsed ? lroundf(64.0f * N * 1e6f / elapsed) : 0;
   const float hz = (peak + offset) * (rate ? rate : SAMPLE_HZ) / N;
+  const int shown = displayHz(hz, level);
   if (now - lastScreen >= 80) {
     lastScreen = now;
-    char line[40];
-    oled.clear();
-    if (level > FLOOR_DB) snprintf(line, sizeof(line), "%.0f Hz  %.0f dBFS", hz, level);
-    else snprintf(line, sizeof(line), "--- Hz  < -60 dBFS");
-    label(0, 0, line);
-    snprintf(line, sizeof(line), "P Fs %lu%s%s", (unsigned long)rate,
-             clipped ? " CLIP" : "", (overflows || badFrames || timeoutCount) ? " LOSS" : "");
-    label(0, 9, line);
-    for (int b = 0; b < BANDS; ++b) {
-      // Один пиксель равен 2 дБ. Шкала от −60 до 0 dBFS, без усиления отдельных полос.
-      const int height = constrain((int)lroundf((bandDb[b] - FLOOR_DB) / 2), 0, 30);
-      const int x = 16*b;
-      if (height) oled.rect(x + 2, 52 - height, 12, height, ADD_UP, FILL);
-      oled.rect(x + 2, 53, 12, 1, ADD_UP, FILL);
-      const char digit[] = {char('1' + b), 0};
-      label(x + 5, 56, digit);
-    }
-    oled.display();
+    showPage(shown, mean, low, high, rate, clipped);
   }
   if (logFrame) {
     lastLog = now;
@@ -234,8 +362,10 @@ static void analyze() {
                     decibels(original[mirror]) - decibels(original[peak]),
                     decibels(magnitude[mirror]) - level);
     }
+    Serial.printf(" id=%lu page=%d gain=%d oled=%d", (unsigned long)now, page+1, gainDb, shown);
     Serial.printf(" ovf=%lu bad=%lu timeout=%lu\n", (unsigned long)overflows,
                   (unsigned long)badFrames, (unsigned long)timeoutCount);
+    sendWave(now);
   }
 }
 
