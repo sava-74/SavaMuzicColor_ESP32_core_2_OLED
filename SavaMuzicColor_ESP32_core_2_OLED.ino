@@ -28,13 +28,15 @@ SavaGFX_OLED gfx(&oled);                                   // объявляем
 #define NUM_BANDS               8                          // количество каналов
 #define EEPROM_SIZE             24                         // размер памяти
 #define EEPROM_MAGIC_KEY        0x1A2E                     // секретный ключ востановления по дефолту памяти                          
-#define NUM_LEDS                100                        // кол-во светодиодов в ленте
+//#define NUM_LEDS                100                        // кол-во светодиодов в ленте
+static uint16_t NUM_LEDS = 60;                           // кол-во светодиодов в ленте
+//****************************************************************************************
 #define BACKGROUND_BRIGHTNESS   40                         // яркость фона
 #define TIMERAUTOCYCLE          30000                       // таймер переключения эффектов в мСек
 #define IDLE_TIMEOUT            20000                      // Время отсутствия звука в мСек
 #define ENABLE_GATE_FILTER                                 // Включить Gate фильтр (закомментировать для версии без микрофона)
-#define GATE_TON_MS             500                        // Задержка включения канала (фильтр импульсов)
-#define GATE_TOF_MS             350                        // Задержка выключения канала (удержание)
+#define GATE_TON_MS             150                        // Задержка включения канала (фильтр импульсов)
+#define GATE_TOF_MS             50                        // Задержка выключения канала (удержание)
 #define SPEECH_DETECT_TIMEOUT   1000                       // Задержка детекции речи (мс)
 #define SPEECH_HF_THRESHOLD     20                         // Порог высоких каналов (5-7), речь < 50
 #define SPEECH_LF_MIN           127                         // Минимальная активность низких каналов (0-4)
@@ -181,6 +183,9 @@ struct Star {
 };
 
 Star starPool[MAX_STARS]; // Глобальный массив-"пул" для звезд
+
+bool anyButtonReset = false;                                    // Флаг нажатия любой кнопки
+
 //****************************************************************************************
 //--- прототипы функций ---
 //****************************************************************************************
@@ -230,8 +235,10 @@ void Menu_OLED() {                                          // Экран мен
         oled.print("Эффект");                             // Заголовок        
         oled.drawPrint();                                 // ОБЯЗАТЕЛЬНО после print() 
 
-        oled.cursor(0, 40, StrCenter);                    // Позиция для текста эффекта
-        const char* effectNames[] = { "ЦветМузыка", "Стробоскоп", "VU-Метр", "Искры+", "Звезды", "Авто" };
+        oled.cursor(0, 40, StrScroll);                    // Позиция для текста эффекта
+        const char* effectNames[] = { "Цвето-Музыка", "Стробоскоп", "VU-Метр", "Живые искры", "Звезды", "Авто-Переключение"};
+        oled.scroll(true, anyButtonReset);                // Включаем скроллинг, если нет нажатий кнопок
+        anyButtonReset = false;
         oled.print(effectNames[currentSettings.currentEffect]); // Название эффекта
         oled.drawPrint();                                 // ОБЯЗАТЕЛЬНО после print()
     }
@@ -244,7 +251,7 @@ void Menu_OLED() {                                          // Экран мен
             case MENU_BRIGHTNESS:   oled.print("Яркость");    break;
             case MENU_SENSITIVITY:  oled.print("Чувств.");    break;
             case MENU_BACKGROUND:   oled.print("Фон");        break;
-            case MENU_SMOOTH:       oled.print("Плавность");  break;
+            case MENU_SMOOTH:       oled.print("Фильтр");  break;
         }
         oled.drawPrint();
 
@@ -269,8 +276,8 @@ void Menu_OLED() {                                          // Экран мен
                 break;
             }
             case MENU_SMOOTH:
-                oled.print(currentSettings.smooth);
-                oled.print("%");
+                oled.print(currentSettings.smooth?"Вкл.":"Выкл.");
+                //oled.print("%");
                 break;
         }
         oled.drawPrint();
@@ -285,7 +292,7 @@ void IDLE_OLED(){                                           // Экран ТИШ
     //oled.clear();
     oled.font(SF_Font_x2_P16);                        // Крупный шрифт 16px
     oled.cursor(0, 22, StrCenter);                    // Позиция для текста
-    oled.print("ТИШИНА");
+    oled.print("ЧЁ МОЛЧИМ?");
     oled.drawPrint();                                 // ОБЯЗАТЕЛЬНО после print()
     //oled.display();                                   // Обновляем дисплей  
 }
@@ -304,6 +311,8 @@ bool buttonsH(){
   bool butOkLong = (okEvent == BTN_LONG);                   // Длинное нажатие
 
   bool anyButton = butMinus || butPlus || butOkShort || butOkLong;  // Любая кнопка нажата
+
+  if(anyButton) anyButtonReset = true;
 
   // Обрабатываем логику только если меню активно!
   if (menuTimeoutTimer.TOF(MENU_TIMEOUT, anyButton)) {
@@ -353,7 +362,8 @@ bool buttonsH(){
             currentSettings.backgroundColor = (currentSettings.backgroundColor + 1) % NUM_BG_OPTIONS;
             break;
           case MENU_SMOOTH:
-            if (currentSettings.smooth < 100) currentSettings.smooth += 10;
+            if (currentSettings.smooth < 1) currentSettings.smooth += 1;
+            
             break;
         }
       }
@@ -373,7 +383,7 @@ bool buttonsH(){
             else currentSettings.backgroundColor = NUM_BG_OPTIONS - 1;
             break;
           case MENU_SMOOTH:
-            if (currentSettings.smooth > 0) currentSettings.smooth -= 10;
+            if (currentSettings.smooth > 0) currentSettings.smooth -= 1;
             break;
         }
       }
@@ -416,7 +426,7 @@ void loadSettings() {
     if (currentSettings.sensitivity < 10 || currentSettings.sensitivity > 100) currentSettings.sensitivity = 40;
     if (currentSettings.backgroundColor >= NUM_BG_OPTIONS) currentSettings.backgroundColor = NUM_BG_OPTIONS - 1;
     if (currentSettings.numLeds < 60 || currentSettings.numLeds > 600) currentSettings.numLeds = 60;
-    if (currentSettings.smooth > 100) currentSettings.smooth = 30;
+    if (currentSettings.smooth < 1) currentSettings.smooth = 1;
 
   } else {
     // Ключ не совпал - EEPROM пуста или данные повреждены.
@@ -426,13 +436,13 @@ void loadSettings() {
     currentSettings.sensitivity = 40;
     currentSettings.backgroundColor = NUM_BG_OPTIONS - 1;
     currentSettings.numLeds = 60;
-    currentSettings.smooth = 30;
+    currentSettings.smooth = 1;
     
     // И сразу же сохраняем их в EEPROM для будущих запусков
     saveSettings();
   }
   // Обновляем глобальную переменную NUM_LEDS значением из настроек
-  // NUM_LEDS = currentSettings.numLeds; // Пока закомментируем, т.к. лента не подключена
+   NUM_LEDS = currentSettings.numLeds; 
 }
 //****************************************************************************************
 // --- Callback-функция для esp_timer ---
@@ -454,9 +464,10 @@ void IRAM_ATTR sampling_timer_callback(void* arg) {
 //****************************************************************************************
 void setup() {
   // --- Инициализация OLED (I2C автоматически настраивается) ---
-  oled.init(800000, 21, 22);                      // 800kHz, SDA=21, SCL=22 (стандарт ESP32)
+  oled.init(1200000, 21, 22);                      // 800kHz, SDA=21, SCL=22 (стандарт ESP32)
   oled.clear();                                   // Очищаем экран
-  
+  oled.scrollSpeed(5);                            // Скорость скроллинга
+
   oled.font(SF_Font_P8);
   oled.cursor(0, 0, StrLeft);
   // --- Инициализация кнопок через SavaButton ---
@@ -469,20 +480,26 @@ void setup() {
   oled.display();                                 // Отправляем на экран
   delay(500);
 
-    // --- Инициализация LED ленты ---
-  oled.cursor(0, 9, StrLeft);                    // Позиция для текста
-  strip.begin(NUM_LEDS, LED_PIN);                 // Инициализация ленты
-  oled.print("Подключаем LED ленту...");          // Текст заставки
-  strip.setGammaCorrection(true);                 // Включаем гамма-коррекцию
-  strip.clear();                                  //  
+  // --- ИНИЦИАЛИЗАЦИЯ И ЗАГРУЗКА НАСТРОЕК ---
+  EEPROM.begin(EEPROM_SIZE);                      // Инициализация EEPROM  
+  oled.cursor(0, 9, StrLeft);                     // Позиция для текста
+  oled.print("Подключение памяти...");               // Текст заставки
   oled.drawPrint();
   oled.display();
   delay(500);
 
+  loadSettings();                                 // Загрузка настроек из EEPROM
+  //Serial.print("Sensitivity: "); Serial.print(currentSettings.sensitivity); Serial.println("%");  // Вывод в Serial для отладки
+  oled.cursor(0, 18, StrLeft);                    // Позиция для текста 
+  oled.print("Загрузка настроек...");                // Текст заставки
+  oled.drawPrint();                               // Обновляем дисплей
+  oled.display();                                 // Отправляем на экран
+  delay(500); 
+
   // --- ИНИЦИАЛИЗАЦИЯ АЦП ---
   analogReadResolution(12);                       // Разрешение АЦП 12 бит  
   analogSetAttenuation(ADC_11db);                 // Аттенюатор для полного диапазона 0-3.3В
-  oled.cursor(0, 18, StrLeft);                    // Позиция для текста
+  oled.cursor(0, 27, StrLeft);                    // Позиция для текста
   oled.print("Настройка АЦП...");                 // Текст заставки
   oled.drawPrint();                               // Обновляем дисплей
   oled.display();                                 // Отправляем на экран
@@ -490,21 +507,99 @@ void setup() {
   
   Serial.begin(115200);                           // Инициализация Serial
 
-  // --- ИНИЦИАЛИЗАЦИЯ И ЗАГРУЗКА НАСТРОЕК ---
-  EEPROM.begin(EEPROM_SIZE);                      // Инициализация EEPROM
-  oled.cursor(0, 27, StrLeft);                    // Позиция для текста            
-  oled.print("Подключение памяти...");               // Текст заставки
+  
+    // --- Инициализация LED ленты ---
+  oled.cursor(0, 36, StrLeft);                    // Позиция для текста            
+  strip.begin(NUM_LEDS, LED_PIN);                 // Инициализация ленты
+  oled.print("Подключаем LED ленту...");          // Текст заставки
+  strip.setGammaCorrection(true);                 // Включаем гамма-коррекцию
+  if (strip.canShow()) {                          // Проверяем возможность обновления ленты
+    strip.clear();                                // Очищаем ленту 
+    strip.show();                                 // Обновляем ленту
+  } 
   oled.drawPrint();                               // Обновляем дисплей     
   oled.display();                                 // Отправляем на экран
   delay(500);
 
-  loadSettings();                                 // Загрузка настроек из EEPROM
-  Serial.print("Sensitivity: "); Serial.print(currentSettings.sensitivity); Serial.println("%");  // Вывод в Serial для отладки
-  oled.cursor(0, 36, StrLeft);                    // Позиция для текста 
-  oled.print("Загрузка настроек...");                // Текст заставки
-  oled.drawPrint();                               // Обновляем дисплей
-  oled.display();                                 // Отправляем на экран
-  delay(500);   
+  if (digitalRead(BTN_OK_PIN) == LOW) {
+    Serial.println("--- НАСТРОЙКА LED ---");
+    uint16_t tempNumLeds;                                                 // Временная переменная для количества светодиодов
+    //bool local_last_state_ok = true;
+    EEPROM.get(offsetof(Settings, numLeds), tempNumLeds);                 // Читаем текущее значение из EEPROM и сохраняем во временную переменную
+    if (tempNumLeds < 60 || tempNumLeds > 600) { tempNumLeds = 60; }      // Проверка на адекватность значения
+    bool local_last_state_ok = false, local_last_state_plus = false, local_last_state_minus = false;
+    while (digitalRead(BTN_OK_PIN) == LOW) { delay(10); }
+    while(true){
+      strip.begin(tempNumLeds, LED_PIN);
+      oled.clear();
+      oled.cursor(0, 0, StrCenter);                    // Позиция для текста
+      oled.font(SF_Font_P8);
+      oled.print("--- НАСТРОЙКА LED ---");               // Текст заставки
+      oled.drawPrint();                               // Обновляем дисплей
+      oled.cursor(0, 10, StrCenter);                   // Позиция для текста
+      oled.print("Кол-во пикселей:");               // Текст заставки
+      oled.drawPrint();                               // Обновляем дисплей
+      oled.cursor(0, 20, StrCenter);                   // Позиция для текста
+      oled.font(SF_Font_x2_P16);
+      oled.print(tempNumLeds);                         // Текст заставки
+      oled.drawPrint();                               // Обновляем дисплей
+      oled.cursor(0, 55, StrCenter);
+      oled.font(SF_Font_P8);
+      oled.print("+/-: 4 | OK: Сохр.");              // Текст заставки
+      oled.drawPrint();                               // Обновляем дисплей
+      oled.display();                                 // Отправляем на экран
+      // Обработка кнопок
+      bool c_plus = (digitalRead(BTN_PLUS_PIN) == LOW);
+      if (c_plus && !local_last_state_plus) { tempNumLeds += 4; }
+        local_last_state_plus = c_plus;
+      bool c_minus = (digitalRead(BTN_MINUS_PIN) == LOW);
+        if (c_minus && !local_last_state_minus) { tempNumLeds -= 4; }
+        local_last_state_minus = c_minus;
+      tempNumLeds = constrain(tempNumLeds, 60, 600);
+
+      if (strip.canShow()) {                          // Проверяем возможность обновления ленты
+        strip.clear();                                // Очищаем ленту 
+        for(int i=0; i<tempNumLeds; i++) {
+          strip.setPixelHSV(i, map(i, 0, tempNumLeds, 0, 255), 255, 255); // Синий цвет для визуализации
+        }
+        strip.show();                                 // Обновляем ленту
+      }
+
+      bool c_ok = (digitalRead(BTN_OK_PIN) == LOW);
+      if(c_ok && !local_last_state_ok) {
+        EEPROM.put(offsetof(Settings, numLeds), tempNumLeds);
+        EEPROM.put(offsetof(Settings, magic_key), EEPROM_MAGIC_KEY);
+        EEPROM.commit();                                                  // Сохраняем настройки в EEPROM
+        Serial.print("Новое кол-во пикселей: "); Serial.println(tempNumLeds);
+        oled.clear();
+        oled.cursor(0, 0, StrCenter);                    // Позиция для текста
+        oled.font(SF_Font_P8);
+        oled.print("--- НАСТРОЙКА LED ---");               // Текст заставки
+        oled.drawPrint();                               // Обновляем дисплей
+        oled.cursor(0, 10, StrCenter);                    // Позиция для текста
+        oled.print("СОХРАНЕНО");                         // Текст заставки
+        oled.drawPrint();                               // Обновляем дисплей
+        oled.cursor(0, 20, StrCenter);                    // Позиция для текстаo
+        oled.font(SF_Font_x2_P16);
+        oled.print(tempNumLeds);                         // Текст заставки
+        oled.drawPrint();
+        //oled.cursor(0, 38, StrCenter);
+       // oled.print("ПИКСЕЛЕЙ");                         // Текст заставки
+       // oled.drawPrint();                               // Обновляем дисплей
+        oled.cursor(0, 55, StrCenter);          // Позиция для текста 
+        oled.font(SF_Font_P8);
+        oled.print("ПЕРЕЗАГРУЗКА");                     // Текст заставки
+        oled.drawPrint();                               // Обновляем дисплей
+        oled.display();                                 // Отправляем на экран
+        delay(2000);
+        ESP.restart();
+      }
+    
+    local_last_state_ok = false;
+
+    }
+
+  }  
   
   // --- Инициализация библиотеки esp-dsp ---
   // Выполняется один раз для подготовки внутренних таблиц, что ускоряет FFT.
@@ -553,7 +648,7 @@ void setup() {
   //disableCore1WDT();
 }
 //****************************************************************************************
-// --- ЯДРО 0: FFT обработка звука (ПОЛНОСТЬЮ ПЕРЕПИСАНО) ---
+// --- ЯДРО 0: FFT обработка звука ---
 //****************************************************************************************
 void TaskFFTcode(void * pvParameters) {
     Serial.print("TaskFFT running on core ");
@@ -621,6 +716,9 @@ void TaskFFTcode(void * pvParameters) {
 
     uint32_t temp_int_fft_buffer[SAMPLES]; // Временный буфер для преобразования типов (если нужно)
     static float gate_sred;
+
+    static float gate_arr[] = {0};
+
     // === ГЛАВНЫЙ ЦИКЛ ===
     for (;;) {
         if (samplesReadyFlag) {
@@ -643,6 +741,7 @@ void TaskFFTcode(void * pvParameters) {
             mean /= SAMPLES;
             for (int i = 0; i < SAMPLES; i++) fft_input[i] -= mean;
 
+          
             // ============================================================
             // ШАГ 3: ПРИМЕНЕНИЕ ОКНА ХЭММИНГА (убирает spectral leakage)
             // ============================================================
@@ -669,7 +768,7 @@ void TaskFFTcode(void * pvParameters) {
             for (int i = 0; i < SAMPLES / 2; i++) {
                 uint32_t re = (uint32_t)temp_fft_buffer[i * 2];
                 uint32_t im = (uint32_t)temp_fft_buffer[i * 2 + 1];
-                temp_int_fft_buffer[i] = sqrtf(re * re + im * im);
+                temp_int_fft_buffer[i] = sqrt(re * re + im * im);
                 //Serial.print("Бин "); Serial.print(i); Serial.print(": "); Serial.println(temp_int_fft_buffer[i]);
             }
 
@@ -689,12 +788,11 @@ void TaskFFTcode(void * pvParameters) {
                 }
               //Serial.print("Канал "); Serial.print(b); Serial.print(": "); Serial.println(peaks[b]);
             }
-
             // ============================================================
             // ШАГ 8: GATE ФИЛЬТР (TON/TOF для подавления импульсов)
             // ============================================================
-            #ifdef ENABLE_GATE_FILTER
-            
+            if(currentSettings.smooth) {                                                //перенести в кнопки , объявить переменную глобально 
+              float sensitivity_mult = (float)currentSettings.sensitivity / 100.0f; // Множитель чувствительности от 0.1 до 1.0
               for (int i = 0; i < NUM_BANDS; i++) {
                 // TON: Включаем gate если сигнал > MIN_AMPLITUDE держится GATE_TON_MS
                 if (gateTimerTON[i].TON(GATE_TON_MS, (peaks[i] > MIN_AMPLITUDE[i]))) {
@@ -708,82 +806,44 @@ void TaskFFTcode(void * pvParameters) {
                     //Serial.print("TOF канал "); Serial.print(i); Serial.print(" пик = "); Serial.println(channelGateActive[i]);
                 }
                 
+                
                 // Если gate выключен, обнуляем сырой пик
-                if (/*!channelGateActive[i] && */gate_sred < 0.35) {
+                if (/*!channelGateActive[i] && */gate_sred < sensitivity_mult/*0.35*/) {
                   //Serial.print("ИТОГ канал "); Serial.print(i); Serial.print(" пик = "); Serial.println(channelGateActive[i]);
                     peaks[i] = 0;
                 }
+                
+                
               } 
+              float gate_count = 0.0f;
+                for (int i = 0; i < NUM_BANDS; i++) {
+                  if(channelGateActive[i]) gate_count = gate_count + 1.0f;
+                }
+                gate_sred = gate_count / 8.0f;            
+               //Serial.print("Канал "); Serial.print(i); Serial.print("среднее - "); Serial.println(gate_sred);
+              Serial.print("чувств. "); Serial.print(sensitivity_mult); Serial.print(", среднее  "); Serial.print(gate_sred);Serial.print(" = счетчик "); Serial.print(gate_count);Serial.println(" / 8 .");
               
-              uint8_t gate_count = 0;
-              for (int i = 0; i < NUM_BANDS; i++) {
-                if(channelGateActive[i]) gate_count++;
-              }
-              gate_sred = (float)gate_count / 8.0f;            
-              //Serial.print("среднее - "); Serial.println(gate_sred);
-            #endif
+            }
 
             // ============================================================
             // ШАГ 9: НОРМАЛИЗАЦИЯ В 0-255 С УЧЁТОМ ЧУВСТВИТЕЛЬНОСТИ
             // ============================================================
-            uint8_t sensitivity_mult = currentSettings.sensitivity / 100; // Множитель чувствительности от 0.1 до 1.0
+            //uint8_t sensitivity_mult = currentSettings.sensitivity / 100; // Множитель чувствительности от 0.1 до 1.0
 
             for (int i = 0; i < NUM_BANDS; i++) {
                 // Масштабирование в 0-255
                 uint8_t mapped_value = constrain((map(peaks[i], MIN_AMPLITUDE[i], MAX_AMPLITUDE[i], 0, 255)), 0, 255);
 
-                // Применяем чувствительность
-                //mapped_value *= sensitivity_mult;
-
-                // Ограничение 0-255
-                //mapped_value = constrain(mapped_value, 0, 255);
-                //if (mapped_value > 255.0f) mapped_value = 255.0f;
-                //if (mapped_value < 0.0f) mapped_value = 0.0f;
-                //Serial.print("Канал_Нормализ "); Serial.print(i); Serial.print(": "); Serial.println(mapped_value);
-                //uint8_t current_level = (uint8_t)mapped_value;
-
                 // ============================================================
                 // ШАГ 10: ДЕТЕКЦИЯ АТАКИ (резкий скачок уровня)
                 // ============================================================
-                /*band_data[i].isNewPeak = (current_level > last_level[i] + ATTACK_THRESHOLD);
-                band_data[i].level = current_level;
-                last_level[i] = current_level;*/
                 band_data[i].isNewPeak = (mapped_value > last_level[i] + ATTACK_THRESHOLD);
                 band_data[i].level = mapped_value;
                 last_level[i] = mapped_value;
+                
             }
 
-            // ============================================================
-            // ШАГ 11: ДЕТЕКТОР РЕЧИ (обнуление каналов при детекции речи)
-            // ============================================================
-
-            // Сумма высоких каналов (5, 6, 7)
-            uint16_t high_sum = (band_data[5].level + band_data[6].level + band_data[7].level) / 3;
-
-            // Сумма низких/средних каналов (0-4)
-            uint16_t low_sum = (band_data[0].level + band_data[1].level + band_data[2].level + band_data[3].level + band_data[4].level) / 5;
-            //Serial.print("Низкие_sum: = ");Serial.println(low_sum);
-            //Serial.print("высокие_sum: = ");Serial.println(high_sum);
-            // Речь = высокие почти нулевые И есть активность в низких
-            static uint16_t cooont;
-            bool isSpeech = false;
-            if((high_sum < SPEECH_HF_THRESHOLD) && (low_sum > SPEECH_LF_MIN)) {
-              isSpeech = true;
-              
-              //Serial.print(cooont++);Serial.println(" - детектор сработал");
-
-              }
-            else isSpeech = false;
-            
-            // Таймер речи: если речь держится > SPEECH_DETECT_TIMEOUT → обнуляем все каналы
-            if (speechTimer.TON(SPEECH_DETECT_TIMEOUT, isSpeech)) {
-                // Детектирована речь → обнуляем все уровни
-                Serial.print("Обнуление каналов из-за речи");
-                for (int i = 0; i < NUM_BANDS; i++) {
-                    band_data[i].level = 0;
-                    band_data[i].isNewPeak = false;
-                }
-            }
+          
 
             // ============================================================
             // ШАГ 12: ОТПРАВКА ДАННЫХ В ЯДРО 1
@@ -909,7 +969,7 @@ void loop() {
   }
   
   // --- ЭТАП 4: Отрисовка на OLED дисплее ---
-  if (FPS_Timer.Gen(25)) {                                // Ограничение до ~25 FPS
+  if (FPS_Timer.Gen(35)) {                                // Ограничение до ~25 FPS
     oled.clear(); 
     // В зависимости от состояния, рисуем нужный экран
     if (isMenuNow) {
@@ -917,6 +977,7 @@ void loop() {
     } else {
       if(!FlagIDLE)Vizual_OLED(band_data_copy);
       else IDLE_OLED();
+      
     }
     oled.display();                                     // Обновляем дисплей
   }
