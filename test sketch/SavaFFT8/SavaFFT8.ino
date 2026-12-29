@@ -122,7 +122,6 @@ void setup() {
   mode.adc_pattern = &input;
   mode.sample_freq_hz = SAMPLE_HZ;
   mode.conv_mode = ADC_CONV_SINGLE_UNIT_1;
-  mode.format = ADC_DIGI_OUTPUT_FORMAT_TYPE1;
   checkResult(adc_continuous_config(adc, &mode), "ADC config");
   adc_continuous_evt_cbs_t events = {};
   events.on_conv_done = frameReady;
