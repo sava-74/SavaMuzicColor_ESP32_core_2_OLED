@@ -104,7 +104,7 @@ struct MusicGate {
   }
 };
 
-// Одинаковая шкала −48…0 дБ для обеих метрик. Спад на 3 пикселя за кадр,
+// Одинаковая шкала −48…0 дБ для обеих метрик. Спад по прошедшему времени,
 // атака сразу. Кнопки изменяют только экран, в COM идут исходные максимумы.
 static void musicDisplay(void *) {
   constexpr int ok = 15, plus = 5, minus = 13;
@@ -113,25 +113,40 @@ static void musicDisplay(void *) {
   pinMode(minus, INPUT_PULLUP);
   musicOled.init(400000, 21, 22);
   musicOled.font(SF_Font_x2_P16);
-  int view = 0, gain = 0, lastKey = 0, bars[2][8] = {};
+  int view = 0, gain = 0, lastKey = 0;
+  // Время спада от полной высоты до нуля. Дробные пиксели сохраняем между кадрами.
+  constexpr int releaseMs[] = {0, 80, 160, 320, 640, 960};
+  constexpr int lastRate = sizeof(releaseMs)/sizeof(releaseMs[0])-1;
+  int rate = 4;
+  float bars[2][8] = {};
+  uint32_t previous = millis();
   static MusicGate gate;
   uint32_t pressedAt = 0;
   bool longPress = false;
   MusicFrame frame;
   for (;;) {
     xQueueReceive(musicQueue, &frame, portMAX_DELAY);
+    const uint32_t now = millis();
+    const uint32_t elapsed = now - previous;
+    previous = now;
     const int key = !digitalRead(ok) ? 1 : !digitalRead(plus) ? 2 : !digitalRead(minus) ? 3 : 0;
-    if (key == 1 && lastKey != 1) {
-      pressedAt = millis();
+    if (key && key != lastKey) {
+      pressedAt = now;
       longPress = false;
     }
-    if (key == 1 && !longPress && millis()-pressedAt >= 1500) {
+    // Удержание меняет один параметр один раз. При отпускании усиление не скачет.
+    if (key && !longPress && now-pressedAt >= (key == 1 ? 1500U : 700U)) {
       longPress = true;
-      gate.toggle();
-      memset(bars, 0, sizeof(bars));
+      if (key == 1) {
+        gate.toggle();
+        memset(bars, 0, sizeof(bars));
+      } else {
+        rate = constrain(rate+(key == 2 ? 1 : -1), 0, lastRate);
+      }
     }
     if (!key && lastKey == 1 && !longPress) view = (view+1)%3;
-    if (key >= 2 && !lastKey) gain = constrain(gain+(key == 2 ? 3 : -3), -18, 18);
+    if (!key && lastKey >= 2 && !longPress)
+      gain = constrain(gain+(lastKey == 2 ? 3 : -3), -18, 18);
     lastKey = key;
     musicOled.clear();
     if (gate.enabled && gate.collected < MusicGate::count) {
@@ -144,17 +159,20 @@ static void musicDisplay(void *) {
       continue;
     }
     char title[16];
-    snprintf(title, sizeof(title), "%s %+d%s", view == 0 ? "P E" : view == 1 ? "P" : "E",
-             gain, gate.enabled ? " G" : "");
+    // Справа постоянно видно время спада в мс. Ноль отключает визуальное затухание.
+    snprintf(title, sizeof(title), "%s %+d%s %d", view == 0 ? "PE" : view == 1 ? "P" : "E",
+             gain, gate.enabled ? "G" : "", releaseMs[rate]);
     musicOled.cursor(0, 0, StrLeft);
     musicOled.print(title);
     musicOled.drawPrint();
+    const float fall = releaseMs[rate] ? 47.0f*elapsed/releaseMs[rate] : 47.0f;
     for (int b = 0; b < 8; ++b) {
       for (int m = 0; m < 2; ++m) {
         const float db = m ? frame.energy[b] : frame.peak[b];
         const int h = gate.pass(m,b,db) ? constrain((int)lroundf(db+gain+48), 0, 47) : 0;
-        int &bar = bars[m][b];
-        bar = std::max(h, bar-3);
+        float &level = bars[m][b];
+        level = fmaxf((float)h, level-fall);
+        const int bar = lroundf(level);
         if (!bar || (view && view != m+1)) continue;
         const int x = 16*b + (view ? 1 : 7*m);
         musicOled.rect(x, 63-bar, view ? 14 : 6, bar, ADD_UP, FILL);
