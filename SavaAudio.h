@@ -103,6 +103,18 @@ static MusicGate gate;
 static bool learning;
 static float bars[8];
 static uint8_t previous[8];
+// Флаг ядра 1 сохраняем до обработки всех восьми полос, даже при паузе DMA.
+// Первый отсчёт в новом масштабе задаёт базу сравнения для следующей атаки.
+static bool rebase;
+
+static void changeGain(int deltaDb) {
+  // Шкала 0…255 соответствует 47 дБ. При снижении усиления сдвигаем вниз
+  // и затухающий хвост. При повышении не усиливаем остаток уже прошедшего
+  // звука. Новый сигнал поднимет уровень сам. Шумопорог работает до усиления.
+  if (deltaDb < 0)
+    for (float &bar : bars) bar = fmaxf(0.f, bar + deltaDb * (255.f / 47));
+  rebase = true;
+}
 
 // Один владелец всех буферов — loop на ядре 1. В прерывании только
 // сообщаем о готовности блока. При потере метки нельзя склеивать окна.
@@ -278,11 +290,12 @@ static void update(BandData *data) {
     const float h = gate.pass(m,i,db) ? constrain(db+audio.gain+48, 0.f, 47.f) : 0.f;
     const uint8_t raw = lroundf(h * (255.f/47));
     bars[i] = fmaxf(raw, bars[i]-drop);
-    data[i].isNewPeak |= raw > previous[i]+25;
+    if (!rebase) data[i].isNewPeak |= raw > previous[i]+25;
     previous[i] = raw;
     data[i].attack = std::max(data[i].attack, raw);
     // Сохраняем максимум за время передачи предыдущего кадра ленты.
     data[i].level = std::max(data[i].level, (uint8_t)lroundf(bars[i]));
   }
+  rebase = false;
 }
 } // namespace Analyzer

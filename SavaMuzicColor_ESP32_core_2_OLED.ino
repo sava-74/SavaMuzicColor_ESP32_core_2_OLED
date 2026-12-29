@@ -732,7 +732,7 @@ static void handleCommand(const Command &cmd) {
   }
   // Сравниваем до замены рабочей копии. Яркость, фон и эффект не меняют звук.
   // Новый спад применяется со следующей порции DMA к уже накопленным уровням.
-  const bool gainChanged = Analyzer::audio.gain != cmd.sound.gain;
+  const int gainDelta = cmd.sound.gain - Analyzer::audio.gain;
   const bool viewChanged = Analyzer::audio.view != cmd.sound.view;
   const bool gateChanged = Analyzer::audio.enabled != cmd.sound.enabled;
   Analyzer::audio = cmd.sound;
@@ -751,8 +751,10 @@ static void handleCommand(const Command &cmd) {
     Analyzer::learning = true;
     Analyzer::gate.collected = Analyzer::musicSteps = 0;
   }
-  if (cmd.type != APPLY_SETTINGS || gainChanged || viewChanged || gateChanged)
+  if (cmd.type != APPLY_SETTINGS || viewChanged || gateChanged)
     Analyzer::resetLevels();
+  else if (gainDelta)
+    Analyzer::changeGain(gainDelta);
 }
 
 // Основной цикл ядра 1. Ждём команду только до запуска и при записи EEPROM.
@@ -775,6 +777,12 @@ void loop() {
     memset(band_data_copy, 0, sizeof(band_data_copy));
     if (Analyzer::learnBlock()) xQueueOverwrite(calibration, &Analyzer::audio);
   } else {
+    // При смене масштаба старые максимумы ленты и OLED уже несопоставимы
+    // с новыми. Очищаем их только перед первым пригодным результатом FFT.
+    if (Analyzer::rebase) {
+      memset(band_data_copy, 0, sizeof(band_data_copy));
+      memset(frame.levels, 0, sizeof(frame.levels));
+    }
     Analyzer::update(band_data_copy);
   }
 #if SAVA_PERF
