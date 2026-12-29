@@ -106,8 +106,11 @@ enum MenuItem {
   MENU_BRIGHTNESS,                                            // Яркость
   MENU_GAIN,                                           // Усиление
   MENU_BACKGROUND,                                            // Фон
-  MENU_VIEW, MENU_RELEASE, MENU_GATE, MENU_LEARN, MENU_COUNT
+  MENU_VIEW, MENU_RELEASE, MENU_GATE, MENU_LEARN
 };
+// Пункты нумеруются с нуля. Количество нужно только для перехода
+// с последнего пункта на первый и само пунктом меню не является.
+constexpr int MENU_COUNT = MENU_LEARN + 1;
 MenuItem currentMenuItem = MENU_BRIGHTNESS;                   // Текущий пункт меню
 //****************************************************************************************
 // --- Структура и массив для эффекта "Танцы плюс" ("Искры") ---
