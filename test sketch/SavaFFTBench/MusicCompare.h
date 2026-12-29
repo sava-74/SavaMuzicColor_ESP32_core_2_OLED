@@ -58,6 +58,52 @@ static void publishMusic(uint32_t seq) {
   if (Serial.availableForWrite() >= len) Serial.write((const uint8_t *)line, len);
 }
 
+// Для каждой пары измеряем фон отдельно. Окно 150 кадров по 40 мс.
+// Массив находится вне стека задачи. Храним десятые дБ, как в журнале COM.
+struct MusicGate {
+  static constexpr int count = 150;
+  int16_t noise[2][8][count];
+  int16_t threshold[2][8];
+  bool opened[2][8];
+  bool enabled = false;
+  int collected = 0;
+
+  void toggle() {
+    memset(opened, 0, sizeof(opened));
+    if (enabled) {
+      enabled = false;
+      collected = 0;
+    } else {
+      enabled = true;
+      collected = 0;
+    }
+  }
+
+  void learn(const MusicFrame &frame) {
+    for (int b = 0; b < 8; ++b) {
+      noise[0][b][collected] = lroundf(10*frame.peak[b]);
+      noise[1][b][collected] = lroundf(10*frame.energy[b]);
+    }
+    if (++collected != count) return;
+    for (int m = 0; m < 2; ++m) {
+      for (int b = 0; b < 8; ++b) {
+        auto values = noise[m][b];
+        std::sort(values, values+count);
+        // 143-е из 150 значений — 95-й процентиль. Запас на открытие 3 дБ.
+        threshold[m][b] = values[142]+30;
+      }
+    }
+  }
+
+  bool pass(int m, int b, float db) {
+    if (!enabled) return true;
+    // Закрываем на 3 дБ ниже порога открытия, чтобы не было дрожания.
+    const int limit = threshold[m][b] - (opened[m][b] ? 30 : 0);
+    opened[m][b] = lroundf(db*10) >= limit;
+    return opened[m][b];
+  }
+};
+
 // Одинаковая шкала −48…0 дБ для обеих метрик. Спад на 3 пикселя за кадр,
 // атака сразу. Кнопки изменяют только экран, в COM идут исходные максимумы.
 static void musicDisplay(void *) {
@@ -68,25 +114,45 @@ static void musicDisplay(void *) {
   musicOled.init(400000, 21, 22);
   musicOled.font(SF_Font_x2_P16);
   int view = 0, gain = 0, lastKey = 0, bars[2][8] = {};
+  static MusicGate gate;
+  uint32_t pressedAt = 0;
+  bool longPress = false;
   MusicFrame frame;
   for (;;) {
     xQueueReceive(musicQueue, &frame, portMAX_DELAY);
     const int key = !digitalRead(ok) ? 1 : !digitalRead(plus) ? 2 : !digitalRead(minus) ? 3 : 0;
-    if (key && !lastKey) {
-      if (key == 1) view = (view+1)%3;
-      else gain = constrain(gain+(key == 2 ? 3 : -3), -18, 18);
+    if (key == 1 && lastKey != 1) {
+      pressedAt = millis();
+      longPress = false;
     }
+    if (key == 1 && !longPress && millis()-pressedAt >= 1500) {
+      longPress = true;
+      gate.toggle();
+      memset(bars, 0, sizeof(bars));
+    }
+    if (!key && lastKey == 1 && !longPress) view = (view+1)%3;
+    if (key >= 2 && !lastKey) gain = constrain(gain+(key == 2 ? 3 : -3), -18, 18);
     lastKey = key;
     musicOled.clear();
+    if (gate.enabled && gate.collected < MusicGate::count) {
+      gate.learn(frame);
+      musicOled.cursor(0, 8, StrLeft);
+      musicOled.print("CAL");
+      musicOled.drawPrint();
+      musicOled.rect(0, 40, 128*gate.collected/MusicGate::count, 16, ADD_UP, FILL);
+      musicOled.display();
+      continue;
+    }
     char title[16];
-    snprintf(title, sizeof(title), "%s %+d", view == 0 ? "P E" : view == 1 ? "P" : "E", gain);
+    snprintf(title, sizeof(title), "%s %+d%s", view == 0 ? "P E" : view == 1 ? "P" : "E",
+             gain, gate.enabled ? " G" : "");
     musicOled.cursor(0, 0, StrLeft);
     musicOled.print(title);
     musicOled.drawPrint();
     for (int b = 0; b < 8; ++b) {
       for (int m = 0; m < 2; ++m) {
         const float db = m ? frame.energy[b] : frame.peak[b];
-        const int h = constrain((int)lroundf(db+gain+48), 0, 47);
+        const int h = gate.pass(m,b,db) ? constrain((int)lroundf(db+gain+48), 0, 47) : 0;
         int &bar = bars[m][b];
         bar = std::max(h, bar-3);
         if (!bar || (view && view != m+1)) continue;
