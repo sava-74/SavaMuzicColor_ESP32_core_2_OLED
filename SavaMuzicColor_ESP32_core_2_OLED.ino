@@ -909,7 +909,7 @@ void effect_Stroboscope(BandData* band_data) {
     history_index = (history_index + 1) % 15;
 
     // 4. Детектируем "удар"
-    //bool beat_detected = (current_bass_level > average_bass * BEAT_THRESHOLD) && (current_bass_level > 50); // Доп. порог, чтобы не срабатывать в тишине
+    // Порог 100 для суммы атак двух нижних полос (0…510) исключает слабые всплески в тишине.
     if ((current_bass_level > average_bass * BEAT_THRESHOLD) && (current_bass_level > 100)) {
         strip.fill(WHITE);
         return; 
