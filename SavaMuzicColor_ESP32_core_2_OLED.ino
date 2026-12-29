@@ -773,6 +773,8 @@ void loop() {
     return;
   }
   // Пока RMT передаёт длинную ленту, продолжаем FFT и копим атаки.
+  // Оба режима используют одну проверку готовности. До вызова show()
+  // в выбранной ветви только эта задача управляет лентой и новых передач нет.
   if (!strip.canShow()) return;
 #if SAVA_PERF
   const uint32_t frameBegin = uint32_t(esp_timer_get_time());
@@ -809,56 +811,51 @@ void loop() {
   // TOF с soundPresent: пока звук есть ИЛИ не прошло 20 сек БЕЗ звука -> активен
   if (idleTimer.TOF(IDLE_TIMEOUT, soundPresent)) {
     FlagIDLE = false;
-    if (strip.canShow()) {
-
-      strip.fillColor(backgr_colors[ledSettings.backgroundColor], BACKGROUND_BRIGHTNESS);
-      switch(effect_to_draw){
-          case 0:
-            ColorMuzik(band_data_copy);
-          break;
-          case 1:
-            effect_Stroboscope(band_data_copy);
-          break;
-          case 2:
-            effect_VuMeter_Gradient(band_data_copy);
-          break;
-          case 3:
-            spawnSparks(band_data_copy);
-            effect_DanceParty();
-          break;
-          case 4:
-            spawnStars(band_data_copy);
-            effect_Stars();
-          break;
-      }
-      
-      strip.show();
-#if SAVA_PERF
-      Perf::sent(frameBegin, FlagIDLE, effect_to_draw);
-#endif
+    strip.fillColor(backgr_colors[ledSettings.backgroundColor], BACKGROUND_BRIGHTNESS);
+    switch(effect_to_draw){
+        case 0:
+          ColorMuzik(band_data_copy);
+        break;
+        case 1:
+          effect_Stroboscope(band_data_copy);
+        break;
+        case 2:
+          effect_VuMeter_Gradient(band_data_copy);
+        break;
+        case 3:
+          spawnSparks(band_data_copy);
+          effect_DanceParty();
+        break;
+        case 4:
+          spawnStars(band_data_copy);
+          effect_Stars();
+        break;
     }
+
+    strip.show();
+#if SAVA_PERF
+    Perf::sent(frameBegin, FlagIDLE, effect_to_draw);
+#endif
   }else {
     FlagIDLE = true;
-    if(strip.canShow()){
-      uint32_t comets_bg_color = strip.Color(
-        ((uint16_t)backgr_colors_rgb[ledSettings.backgroundColor][0] * BACKGROUND_BRIGHTNESS) >> 8, // R
-        ((uint16_t)backgr_colors_rgb[ledSettings.backgroundColor][1] * BACKGROUND_BRIGHTNESS) >> 8, // G
-        ((uint16_t)backgr_colors_rgb[ledSettings.backgroundColor][2] * BACKGROUND_BRIGHTNESS) >> 8  // B
+    uint32_t comets_bg_color = strip.Color(
+      ((uint16_t)backgr_colors_rgb[ledSettings.backgroundColor][0] * BACKGROUND_BRIGHTNESS) >> 8, // R
+      ((uint16_t)backgr_colors_rgb[ledSettings.backgroundColor][1] * BACKGROUND_BRIGHTNESS) >> 8, // G
+      ((uint16_t)backgr_colors_rgb[ledSettings.backgroundColor][2] * BACKGROUND_BRIGHTNESS) >> 8  // B
+    );
+    // Вызываем эффект "Кометы", передавая чистый цвет.
+    strip.runCometsEffect(
+      5,                        // количество комет
+      10,                       // длина хвоста комет
+      channel_colors,           // цвета комет (используем цвета каналов)
+      NUM_BANDS,                // количество каналов
+      comets_bg_color,          // цвет фона (из настроек)
+      1500                      // интервал появления новых комет в мс
       );
-      // Вызываем эффект "Кометы", передавая чистый цвет.
-      strip.runCometsEffect(
-        5,                        // количество комет 
-        10,                       // длина хвоста комет
-        channel_colors,           // цвета комет (используем цвета каналов)
-        NUM_BANDS,                // количество каналов
-        comets_bg_color,          // цвет фона (из настроек)
-        1500                      // интервал появления новых комет в мс
-        );
-      strip.show();
+    strip.show();
 #if SAVA_PERF
-      Perf::sent(frameBegin, FlagIDLE, effect_to_draw);
+    Perf::sent(frameBegin, FlagIDLE, effect_to_draw);
 #endif
-    }
   }
 
   for (auto &band : band_data_copy) {
