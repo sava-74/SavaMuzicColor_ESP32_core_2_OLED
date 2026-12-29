@@ -56,7 +56,6 @@ const uint32_t MENU_TIMEOUT = 5000;                           // 5 секунд 
 bool FlagIDLE = false;                                        // Флаг бездействия
 //***************************************************************************************
 const uint32_t channel_colors[NUM_BANDS] = {
-  //RED, ORANGE, YELLOW, BLUE, CYAN, SKYBLUE, LIME, GREEN     // Цвета для каналов
   RED,GREEN,WHITE,YELLOW,BLUE,ORANGE,LIME,CYAN
   };
 const uint32_t backgr_colors[NUM_BG_OPTIONS] = {
@@ -564,8 +563,6 @@ static void initInterface() {
         oled.font(SF_Font_x2_P16);
         oled.print(tempNumLeds);                         // Текст заставки
         oled.drawPrint();
-       // oled.print("ПИКСЕЛЕЙ");                         // Текст заставки
-       // oled.drawPrint();                               // Обновляем дисплей
         oled.cursor(0, 55, StrCenter);          // Позиция для текста 
         oled.font(SF_Font_P8);
         oled.print("ПЕРЕЗАГРУЗКА");                     // Текст заставки
@@ -821,19 +818,15 @@ void loop() {
           break;
           case 1:
             effect_Stroboscope(band_data_copy);
-            //strip.setPixelColor(1, RED, 255);
           break;
           case 2:
             effect_VuMeter_Gradient(band_data_copy);
-            //strip.setPixelColor(2, RED, 255);
           break;
           case 3:
-            //strip.setPixelColor(3, RED, 255);
             spawnSparks(band_data_copy);
             effect_DanceParty();
           break;
           case 4:
-            //strip.setPixelColor(4, RED, 255);
             spawnStars(band_data_copy);
             effect_Stars();
           break;
@@ -953,7 +946,6 @@ void effect_VuMeter_Gradient(BandData* band_data) {
 
     // --- Шаг 4: Отрисовка ---
     // Эффект сам очищает фон, т.к. рисует всю ленту
-   // strip.clear();
     
     for (int r = 0; r < NUM_REPEATS; r++) {
         // Вычисляем центр ТЕКУЩЕГО сегмента
@@ -1003,9 +995,6 @@ void spawnSparks(BandData* band_data) {
           float base_speed = base_speed_by_channel[i];
           float speed_bonus = (magnitude / 255.0f) * 0.1f;  
           sparks[j].speed = base_speed + speed_bonus;
-          //sparks[j].speed = base_speed_by_channel[i];
-          //sparks[j].speed = (magnitude / 255.0f) * 0.8f;//0.5f;
-          // --- КОНЕЦ БЛОКА ---
 
           break; 
         }
@@ -1031,7 +1020,6 @@ void effect_DanceParty() {
 
       // 3. --- ЯРКОСТЬ ПОСТОЯННА ---
       // Используем максимальную яркость 255
-      //const uint8_t BRIGHTNESS = 255;
       
       // 4. Отрисовываем симметрично от центра
       int center = NUM_LEDS / 2;
