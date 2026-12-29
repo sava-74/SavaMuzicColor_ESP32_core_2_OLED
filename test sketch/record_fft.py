@@ -5,6 +5,7 @@ from pathlib import Path
 import time
 
 import serial
+from export_scope import export_scope
 
 
 def record(port, seconds):
@@ -41,6 +42,12 @@ def record(port, seconds):
         except KeyboardInterrupt:
             pass
         print(f"Строк SavaFFT8: {count}, снимков: {waves}. Сохранено: {filename}")
+    # Сначала освобождаем COM и закрываем журнал, затем создаём автономную копию.
+    if count:
+        try:
+            print(f"Открыть в браузере: {export_scope(filename)}")
+        except (OSError, ValueError) as exc:
+            print(f"Журнал сохранён. HTML не создан: {exc}")
 
 
 if __name__ == "__main__":

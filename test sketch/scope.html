@@ -26,6 +26,7 @@ canvas{display:block;width:100%;background:#102537;border-radius:10px}
     <label>Отсчёты <select id="width"><option>512</option><option>128</option><option>64</option><option>32</option></select></label>
   </div>
   <input id="frame" aria-label="Номер снимка" type="range" min="0" value="0">
+  <div class="row" id="marks"></div>
   <div id="readout"></div>
   <p id="detail"></p>
   <canvas id="graph" width="1200" height="420" aria-label="Уровень АЦП во времени"></canvas>
@@ -64,7 +65,7 @@ function draw(){
   const i=+el('frame').value, f=frames[i];
   if(!f)return;
   el('counter').textContent=(i+1)+' / '+frames.length+' · '+f.time;
-  el('readout').textContent=f.hz.toFixed(1)+' Гц   ·   '+f.db.toFixed(1)+' dBFS';
+  el('readout').textContent=f.low===f.high?'Постоянный уровень, тона нет':f.hz.toFixed(1)+' Гц   ·   '+f.db.toFixed(1)+' dBFS';
   el('detail').textContent='АЦП '+f.low+'…'+f.high+'   ·   Среднее '+f.mean+'   ·   Fs '+f.fs+' Гц';
   const c=el('graph').getContext('2d'), data=f.samples;
   el('graph').hidden=!data;
@@ -97,12 +98,30 @@ function draw(){
     b.fillStyle='white';b.fillText(v.toFixed(1),x,181-h);b.fillText(j+1,x,226);
   });
 }
-el('file').onchange=async e=>{
-  if(!e.target.files.length)return;
-  frames=parse(await e.target.files[0].text());
+function loadLog(text){
+  frames=parse(text);
   el('panel').hidden=!frames.length;
   el('state').textContent='Измерений: '+frames.length+' · Проверенных осциллограмм: '+frames.filter(f=>f.samples).length;
-  el('frame').max=Math.max(0,frames.length-1);el('frame').value=0;draw();
+  el('frame').max=Math.max(0,frames.length-1);
+  const marks=el('marks');
+  marks.replaceChildren();
+  const valid=frames.filter(f=>f.samples);
+  const clean=valid.filter(f=>f.low>2&&f.high<4093&&f.high>f.low);
+  const cut=valid.filter(f=>f.low<=2&&f.high>2);
+  const largest=a=>a.reduce((best,f)=>!best||f.high-f.low>best.high-best.low?f:best,null);
+  for(const [name,f] of [['Без среза',largest(clean)],['У нижнего края',largest(cut)],['Нулевой блок',valid.find(f=>f.high===0)]]){
+    if(!f)continue;
+    const button=document.createElement('button');
+    button.textContent=name;
+    button.onclick=()=>{el('frame').value=frames.indexOf(f);draw()};
+    marks.append(button);
+  }
+  el('frame').value=Math.max(0,frames.indexOf(largest(clean)));
+  el('width').value=128;
+  draw();
+}
+el('file').onchange=async e=>{
+  if(e.target.files.length)loadLog(await e.target.files[0].text());
 };
 function step(d){el('frame').value=+el('frame').value+d;draw()}
 el('prev').onclick=()=>step(-1);el('next').onclick=()=>step(1);
@@ -112,5 +131,8 @@ document.onkeydown=e=>{
   if(e.key==='ArrowRight')step(1);
   if(e.key==='ArrowLeft')step(-1);
 };
+// При экспорте регистратор подставляет сюда запись. Обычный просмотрщик остаётся пустым.
+const embedded = null;
+if(embedded)loadLog(embedded);
 </script>
 </html>
