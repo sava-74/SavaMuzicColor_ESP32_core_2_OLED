@@ -14,6 +14,7 @@
 #endif
 
 #include <Arduino.h>
+#include <esp_idf_version.h>
 #include <esp_adc/adc_continuous.h>
 #include <esp_timer.h>
 #include <esp_dsp.h>
@@ -98,7 +99,11 @@ void setup() {
   mode.adc_pattern = &input;
   mode.sample_freq_hz = FS;
   mode.conv_mode = ADC_CONV_SINGLE_UNIT_1;
+#if ESP_IDF_VERSION_MAJOR < 6
+  // В Arduino-ESP32 3.x указываем формат классического ESP32 явно.
+  // В ESP-IDF 6 (ядро 4.x) поле устарело, оставляем нулевую инициализацию mode.
   mode.format = ADC_DIGI_OUTPUT_FORMAT_TYPE1;
+#endif
   check(adc_continuous_config(adc, &mode), "ADC config");
   adc_continuous_evt_cbs_t events = {};
   events.on_conv_done = onFrame;
