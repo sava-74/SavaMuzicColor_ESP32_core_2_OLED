@@ -33,6 +33,9 @@ static float hann[N], weights, magnitude[N/2];
 // Границы включительно. Каждый бин учитываем ровно один раз.
 // 250, 500, 1000, 2000, 3000, 5000, 8000, 12000 Гц при шаге 62,5 Гц.
 constexpr int musicLast[] = {4, 8, 16, 32, 48, 80, 128, 192};
+// Последняя граница включительна. При 32 кГц и 512 точках бин 192 соответствует 12 кГц.
+constexpr int lastMusicBin = musicLast[sizeof(musicLast) / sizeof(musicLast[0]) - 1];
+static_assert(lastMusicBin < N/2, "Music bands must stay below Nyquist");
 struct MusicFrame {
   float peak[8], energy[8];
 };
@@ -178,7 +181,9 @@ static const char *processBlock() {
   }
   if (dsps_fft2r_fc32(fft, N) != ESP_OK || dsps_bit_rev_fc32(fft, N) != ESP_OK)
     return "fft";
-  for (int k = 1; k < N/2; ++k) {
+  // FFT и перестановка выполняются полностью. Для пика и энергии нужны только
+  // модули бинов 1…192. Постоянную составляющую (бин 0) пропускаем, как и раньше.
+  for (int k = 1; k <= lastMusicBin; ++k) {
     float re = fft[2*k], im = fft[2*k+1];
     magnitude[k] = 2.0f*sqrtf(re*re+im*im)/weights;
   }
