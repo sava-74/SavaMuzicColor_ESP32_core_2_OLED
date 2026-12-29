@@ -319,6 +319,10 @@ bool buttonsH(){
 
   // Обрабатываем логику только если меню активно!
   if (anyButton) {
+    // Сравниваем только параметры, доступные в рабочем меню. Нажатие на границе
+    // диапазона обновляет таймер меню, но не требует команды ядру 1 и записи EEPROM.
+    const Settings before = currentSettings;
+    const AudioSettings soundBefore = audio;
 
     // === РЕЖИМ 1: ВЫБОР ЭФФЕКТА ===
     if (currentMenuMode == MENU_MODE_EFFECT) {
@@ -382,9 +386,18 @@ bool buttonsH(){
       }
     }
 
-    if (butPlus || butMinus) {
+    const bool changed = currentSettings.currentEffect != before.currentEffect ||
+                         currentSettings.brightness != before.brightness ||
+                         currentSettings.backgroundColor != before.backgroundColor ||
+                         audio.gain != soundBefore.gain || audio.view != soundBefore.view ||
+                         audio.rate != soundBefore.rate || audio.enabled != soundBefore.enabled;
+    // Повторный замер запускаем даже с прежними настройками. Результат помечаем
+    // для сохранения при получении новых порогов из очереди calibration.
+    if (measuring) {
+      sendCommand(LEARN_NOISE);
+    } else if (changed) {
       dirty = true;
-      sendCommand(measuring ? LEARN_NOISE : APPLY_SETTINGS);
+      sendCommand(APPLY_SETTINGS);
     }
   }
 
