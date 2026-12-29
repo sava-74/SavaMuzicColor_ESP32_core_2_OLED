@@ -675,6 +675,9 @@ void setup() {
                   nullptr, 0) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM, "UI task");
 }
 
+// Только ядро 1. Каждый новый замер требует одного чёрного кадра,
+// даже если калибровку повторили сразу после предыдущей.
+static bool blackFramePending;
 static bool activeAudio;
 
 // Пока открыт стартовый выбор длины, поток DMA ещё не запущен.
@@ -726,6 +729,7 @@ static void handleCommand(const Command &cmd) {
   strip.setBrightness(map(ledSettings.brightness, 50, 100, 127, 255));
   Analyzer::gate.enabled = cmd.sound.enabled;
   if (cmd.type == LEARN_NOISE) {
+    blackFramePending = true;
     Analyzer::learning = true;
     Analyzer::gate.collected = Analyzer::musicSteps = 0;
   }
@@ -769,7 +773,17 @@ void loop() {
     memset(frame.levels, 0, sizeof(frame.levels));
   }
   if (Analyzer::learning) {
-    if (strip.canShow()) { strip.clear(); strip.show(); }
+    // Пока RMT занят предыдущим кадром, не блокируем чтение DMA и расчёт FFT.
+    // Лента сохраняет последний цвет, поэтому после гашения до конца замера
+    // повторно передавать чёрный кадр каждые 4 мс не требуется.
+    if (blackFramePending && strip.canShow()) {
+      strip.clear();
+      strip.show();
+      // В SavaLED_ESP32 2.1.1 show() не возвращает статус. При ошибке запуска
+      // RMT библиотека сразу освобождает семафор. Тогда повторим попытку
+      // на следующей порции DMA. При успешном запуске передатчик занят.
+      blackFramePending = strip.canShow();
+    }
     return;
   }
   // Пока RMT передаёт длинную ленту, продолжаем FFT и копим атаки.
