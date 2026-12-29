@@ -14,9 +14,10 @@ struct AudioSettings {
   int16_t threshold[2][8] = {}; // Десятые доли дБFS.
 };
 constexpr int releaseMs[] = {0, 80, 160, 320, 640, 960};
-static AudioSettings audio;
+
 
 namespace Analyzer {
+static AudioSettings audio; // Копия параметров только для ядра 1.
 // GPIO39, классический ESP32, Arduino-ESP32 4.0.0. Окно 16 мс,
 // каждые 4 мс обновляем четверть. Пул вмещает 12 порций по 128 отсчётов.
 constexpr int N = 512, HOP = 128, FS = 32000, DEPTH = 12;

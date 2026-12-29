@@ -26,7 +26,6 @@ SavaGFX_OLED gfx(&oled); // Восемь столбиков с пиковыми 
 
 #define EEPROM_SIZE 96  // Первые 24 байта оставляем для старых настроек платы.
 #define EEPROM_MAGIC_KEY        0x1A2E                     // секретный ключ востановления по дефолту памяти                          
-//#define NUM_LEDS                100                        // кол-во светодиодов в ленте
 static uint16_t NUM_LEDS = 60;                           // кол-во светодиодов в ленте
 //****************************************************************************************
 #define BACKGROUND_BRIGHTNESS   40                         // яркость фона
@@ -152,25 +151,25 @@ Star starPool[MAX_STARS]; // Глобальный массив-"пул" для �
 #include "SavaAudio.h"
 static_assert(sizeof(Settings) <= 24 && 24 + sizeof(AudioSettings) <= EEPROM_SIZE);
 
-// На ядре 0 живёт только вывод. Очередь длиной один копирует весь кадр,
-// поэтому медленный I2C никогда не удерживает задачу обработки звука.
-struct Screen {
+
+// ============================================================================
+// ОБМЕН МЕЖДУ ЯДРАМИ. FreeRTOS копирует данные целиком, без общих указателей.
+// Ядро 0 отправляет команды по порядку. Ядро 1 не ждёт отрисовки OLED.
+// ============================================================================
+enum CommandType { INIT_DEVICE, PREVIEW_LENGTH, START_AUDIO, APPLY_SETTINGS, LEARN_NOISE, PAUSE_DMA };
+struct Command {
+  CommandType type;
   Settings settings;
-  MenuMode mode;
-  MenuItem item;
-  bool menu, idle, learning, enabled, calibrated;
-  int progress, gain, rate, view;
-  uint32_t revision;
-  uint8_t levels[NUM_BANDS];
+  AudioSettings sound;
 };
-static QueueHandle_t screens;
-static Screen screen;
-static uint32_t revision;
-static bool dirty;
-void IDLE_OLED();                                           // отрисовка экрана IDLE на OLED
-bool buttonsH();                                            // обработка кнопок
-void saveSettings();                                        // сохранение настроек в EEPROM
-void loadSettings();                                        // загрузка настроек из EEPROM
+struct Spectrum {
+  uint8_t levels[NUM_BANDS]; // Максимумы за 40 мс, диапазон 0…255.
+  bool idle;
+  int progress;              // Число накопленных кадров фона из 150.
+};
+static QueueHandle_t commands, spectra, calibration;
+static SemaphoreHandle_t paused;
+static Settings ledSettings; // Рабочая копия ядра 1 для эффектов.
 void ColorMuzik(BandData* band_data);                       // эффект ЦветМузыка
 void effect_Stroboscope(BandData* band_data);               // эффект Стробоскоп
 void effect_VuMeter_Gradient(BandData* band_data);          // эффект VU-Метр Градиент        
@@ -179,20 +178,36 @@ void effect_DanceParty();                                   // эффект Та
 void spawnStars(BandData* band_data);                       // спавн звезд для эффекта Звезды
 void effect_Stars();                                        // эффект Звезды
 
+// ============================================================================
+// ЯДРО 0 — ИНТЕРФЕЙС. Только здесь работают OLED, кнопки, меню и EEPROM.
+// ============================================================================
+static Spectrum spectrum;
+static AudioSettings audio; // Редактируется только в меню, отдельно от анализатора.
+static bool measuring;
+static uint32_t revision;
+static bool dirty;
+void IDLE_OLED();                                           // отрисовка экрана IDLE на OLED
+bool buttonsH();                                            // обработка кнопок
+void saveSettings();                                        // сохранение настроек в EEPROM
+void loadSettings();                                        // загрузка настроек из EEPROM
+
+static void sendCommand(CommandType type) {
+  Command cmd = {type, currentSettings, audio};
+  xQueueSend(commands, &cmd, portMAX_DELAY);
+}
+
+
 // Библиотека принимает восемь уровней 0…255. Пиковые отметки падают
 // со скоростью 10, как в исходном скетче до перехода на DMA.
 void Vizual_OLED() {
-  gfx.equalizer8(screen.levels, true, 10);
+  gfx.equalizer8(spectrum.levels, true, 10);
 }
 
 void Menu_OLED() {                                          // Экран меню      
 
-    const Settings &currentSettings = screen.settings;
-    const auto currentMenuMode = screen.mode;
-    const auto currentMenuItem = screen.item;
     static uint32_t shownRevision;
-    bool anyButtonReset = shownRevision != screen.revision;
-    shownRevision = screen.revision;
+    bool anyButtonReset = shownRevision != revision;
+    shownRevision = revision;
     oled.font(SF_Font_x2_P16);                            // Крупный шрифт 16px
 
     // === РЕЖИМ 1: ВЫБОР ЭФФЕКТА ===
@@ -233,19 +248,19 @@ void Menu_OLED() {                                          // Экран мен
                 break;
 
             case MENU_GAIN:
-              if (screen.gain > 0) oled.print("+");
-              oled.print(screen.gain);
+              if (audio.gain > 0) oled.print("+");
+              oled.print(audio.gain);
               oled.print(" дБ");
               break;
             case MENU_VIEW:
-              oled.print(screen.view == 2 ? "Энергия" : "Пик");
+              oled.print(audio.view == 2 ? "Энергия" : "Пик");
               break;
             case MENU_RELEASE:
-              oled.print(releaseMs[screen.rate]);
+              oled.print(releaseMs[audio.rate]);
               oled.print(" мс");
               break;
             case MENU_GATE:
-              oled.print(screen.enabled ? "Вкл." : screen.calibrated ? "Выкл." : "Нет замера");
+              oled.print(audio.enabled ? "Вкл." : audio.calibrated ? "Выкл." : "Нет замера");
               break;
             case MENU_LEARN: oled.print("+ Старт"); break;
             case MENU_BACKGROUND: {
@@ -261,36 +276,17 @@ void Menu_OLED() {                                          // Экран мен
         oled.drawPrint();
     }
 
-    //oled.display();
 }
 //*****************************************************************************************
 // --- Функция отрисовки меню на OLED дисплее ---
 //*****************************************************************************************
 void IDLE_OLED(){                                           // Экран ТИШИНА
-    //oled.clear();
     oled.font(SF_Font_x2_P16);                        // Крупный шрифт 16px
     oled.cursor(0, 22, StrCenter);                    // Позиция для текста
     oled.print("ЧЁ МОЛЧИМ?");
     oled.drawPrint();                                 // ОБЯЗАТЕЛЬНО после print()
-    //oled.display();                                   // Обновляем дисплей  
 }
 
-static void displayTask(void *) {
-  for (;;) {
-    xQueueReceive(screens, &screen, portMAX_DELAY);
-    oled.clear();
-    if (screen.learning) {
-      oled.font(SF_Font_x2_P16);
-      oled.cursor(0, 8, StrCenter);
-      oled.print("Тишина");
-      oled.drawPrint();
-      if (screen.progress) oled.rect(0, 40, 128*screen.progress/150, 16, ADD_UP, FILL);
-    } else if (screen.menu) Menu_OLED();
-    else if (screen.idle) IDLE_OLED();
-    else Vizual_OLED();
-    oled.display();
-  }
-}
 //*****************************************************************************************
 // --- Управление кнопками (2 режима меню) ---
 //*****************************************************************************************
@@ -360,23 +356,25 @@ bool buttonsH(){
           case MENU_GATE:
             // Выключение сохраняет профиль помещения. Первое включение запускает замер.
             if (butMinus || audio.calibrated) {
-              audio.enabled = Analyzer::gate.enabled = butPlus;
+              audio.enabled = butPlus;
               break;
             }
             [[fallthrough]];
           case MENU_LEARN:
             if (butPlus) {
-              Analyzer::learning = true;
-              Analyzer::gate.collected = Analyzer::musicSteps = 0;
+
+              measuring = true;
+              spectrum.progress = 0;
             }
             break;
         }
-        Analyzer::resetLevels();
       }
     }
-    if (butPlus || butMinus) dirty = true;
-    // Применяем яркость
-    strip.setBrightness(map(currentSettings.brightness, 50, 100, 127, 255));
+
+    if (butPlus || butMinus) {
+      dirty = true;
+      sendCommand(measuring ? LEARN_NOISE : APPLY_SETTINGS);
+    }
   }
 
   return anyButton;  // Возвращаем флаг нажатия любой кнопки
@@ -439,15 +437,14 @@ void loadSettings() {
     // И сразу же сохраняем их в EEPROM для будущих запусков
     saveSettings();
   }
-  // Обновляем глобальную переменную NUM_LEDS значением из настроек
-   NUM_LEDS = currentSettings.numLeds; 
 }
 //****************************************************************************************
 // --- Функция Setup для настроек ---
 //****************************************************************************************
-void setup() {
+
+static void initInterface() {
   // --- Инициализация OLED (I2C автоматически настраивается) ---
-  oled.init(400000, 21, 22);                       // 400 кГц, как в SavaFFTBench,, SDA=21, SCL=22 (стандарт ESP32)
+  oled.init(400000, 21, 22);                       // 400 кГц, как в SavaFFTBench, SDA=21, SCL=22 (стандарт ESP32)
   oled.clear();                                   // Очищаем экран
   oled.scrollSpeed(5);                            // Скорость скроллинга
 
@@ -465,7 +462,6 @@ void setup() {
 
   // --- ИНИЦИАЛИЗАЦИЯ И ЗАГРУЗКА НАСТРОЕК ---
 
-  Serial.begin(115200);
   Analyzer::check(EEPROM.begin(EEPROM_SIZE) ? ESP_OK : ESP_FAIL, "EEPROM");
   oled.cursor(0, 9, StrLeft);                     // Позиция для текста
   oled.print("Подключение памяти...");               // Текст заставки
@@ -482,7 +478,9 @@ void setup() {
 
   // --- ИНИЦИАЛИЗАЦИЯ АЦП ---
 
-  Analyzer::initAudio();
+
+  // Ядро 1 настраивает АЦП и RMT по загруженным параметрам платы.
+  sendCommand(INIT_DEVICE);
   oled.cursor(0, 27, StrLeft);                    // Позиция для текста
   oled.print("Настройка АЦП...");                 // Текст заставки
   oled.drawPrint();                               // Обновляем дисплей
@@ -492,29 +490,25 @@ void setup() {
   
     // --- Инициализация LED ленты ---
   oled.cursor(0, 36, StrLeft);                    // Позиция для текста            
-  strip.begin(NUM_LEDS, LED_PIN);                 // Инициализация ленты
-
-  strip.setBrightness(map(currentSettings.brightness, 50, 100, 127, 255));
   oled.print("Подключаем LED ленту...");          // Текст заставки
-  strip.setGammaCorrection(true);                 // Включаем гамма-коррекцию
-  if (strip.canShow()) {                          // Проверяем возможность обновления ленты
-    strip.clear();                                // Очищаем ленту 
-    strip.show();                                 // Обновляем ленту
-  } 
   oled.drawPrint();                               // Обновляем дисплей     
   oled.display();                                 // Отправляем на экран
   delay(500);
 
   if (digitalRead(BTN_OK_PIN) == LOW) {
     Serial.println("--- НАСТРОЙКА LED ---");
-    uint16_t tempNumLeds;                                                 // Временная переменная для количества светодиодов
-    //bool local_last_state_ok = true;
-    EEPROM.get(offsetof(Settings, numLeds), tempNumLeds);                 // Читаем текущее значение из EEPROM и сохраняем во временную переменную
-    if (tempNumLeds < 60 || tempNumLeds > 600) { tempNumLeds = 60; }      // Проверка на адекватность значения
-    bool local_last_state_ok = false, local_last_state_plus = false, local_last_state_minus = false;
+
+    uint16_t tempNumLeds = currentSettings.numLeds;
+    bool local_last_state_plus = false, local_last_state_minus = false;
     while (digitalRead(BTN_OK_PIN) == LOW) { delay(10); }
+    uint16_t previewLength = 0;
     while(true){
-      strip.begin(tempNumLeds, LED_PIN);
+
+      // При изменении длины только ядро 1 переоткрывает канал RMT.
+      if (previewLength != tempNumLeds) {
+        previewLength = currentSettings.numLeds = tempNumLeds;
+        sendCommand(PREVIEW_LENGTH);
+      }
       oled.clear();
       oled.cursor(0, 0, StrCenter);                    // Позиция для текста
       oled.font(SF_Font_P8);
@@ -540,17 +534,8 @@ void setup() {
         if (c_minus && !local_last_state_minus) { tempNumLeds -= 4; }
         local_last_state_minus = c_minus;
       tempNumLeds = constrain(tempNumLeds, 60, 600);
-
-      if (strip.canShow()) {                          // Проверяем возможность обновления ленты
-        strip.clear();                                // Очищаем ленту 
-        for(int i=0; i<tempNumLeds; i++) {
-          strip.setPixelHSV(i, map(i, 0, tempNumLeds, 0, 255), 255, 255); // Синий цвет для визуализации
-        }
-        strip.show();                                 // Обновляем ленту
-      }
-
       bool c_ok = (digitalRead(BTN_OK_PIN) == LOW);
-      if(c_ok && !local_last_state_ok) {
+      if(c_ok) {
         EEPROM.put(offsetof(Settings, numLeds), tempNumLeds);
         EEPROM.put(offsetof(Settings, magic_key), EEPROM_MAGIC_KEY);
         EEPROM.commit();                                                  // Сохраняем настройки в EEPROM
@@ -567,7 +552,6 @@ void setup() {
         oled.font(SF_Font_x2_P16);
         oled.print(tempNumLeds);                         // Текст заставки
         oled.drawPrint();
-        //oled.cursor(0, 38, StrCenter);
        // oled.print("ПИКСЕЛЕЙ");                         // Текст заставки
        // oled.drawPrint();                               // Обновляем дисплей
         oled.cursor(0, 55, StrCenter);          // Позиция для текста 
@@ -578,15 +562,9 @@ void setup() {
         delay(2000);
         ESP.restart();
       }
-    
-    local_last_state_ok = false;
-
     }
 
   }  
-
-  screens = xQueueCreate(1, sizeof(Screen));
-  Analyzer::check(screens ? ESP_OK : ESP_ERR_NO_MEM, "OLED queue");
   Serial.println("Setup complete.");
   oled.cursor(0, 54, StrCenter);
   oled.print("Загрузка завершена!");                             // Текст заставки
@@ -612,37 +590,134 @@ void setup() {
   delay(500);
   oled.clear();                                                             // Очищаем экран
 
-  Analyzer::check(xTaskCreatePinnedToCore(displayTask, "OLED", 6144, nullptr, 1,
-                 nullptr, 0) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM, "OLED task");
+  sendCommand(START_AUDIO);
 }
 
-// Arduino Dev Module исполняет setup и loop на ядре 1. Кнопки, настройки,
-// DMA, FFT и RMT принадлежат ему. Второе ядро получает только снимок экрана.
-static_assert(ARDUINO_RUNNING_CORE == 1, "Arduino loop must run on core 1");
-void loop() {
-  static BandData band_data_copy[NUM_BANDS] = {};
-  static Screen frame = {};
-  static uint32_t lastScreen;
-  if (!Analyzer::nextBlock()) return;
-  const bool pressed = !Analyzer::learning && buttonsH();
-  bool menu = menuTimeoutTimer.TOF(MENU_TIMEOUT, pressed || Analyzer::learning);
-  if (Analyzer::learning) {
-    memset(band_data_copy, 0, sizeof(band_data_copy));
-    if (Analyzer::learnBlock()) {
+// Опрос кнопок продолжается и при отсутствии новых порций звука.
+// Результат замера приходит отдельно, поэтому очередной кадр не затрёт пороги.
+static void taskCore0(void *) {
+  Serial.printf("OLED / buttons / EEPROM: core %d\n", xPortGetCoreID());
+  initInterface();
+  uint32_t lastDraw = 0;
+  for (;;) {
+    xQueueReceive(spectra, &spectrum, 0);
+    if (measuring && xQueueReceive(calibration, &audio, 0) == pdTRUE) {
+      measuring = false;
       currentMenuItem = MENU_GATE;
       dirty = true;
     }
+    const bool pressed = !measuring && buttonsH();
+    const bool menu = menuTimeoutTimer.TOF(MENU_TIMEOUT, pressed || measuring);
+    if (menuExitTrigger.FT(menu)) {
+      currentMenuMode = MENU_MODE_EFFECT;
+      if (dirty) {
+        // Записываем флеш после подтверждения остановки DMA на ядре 1.
+        sendCommand(PAUSE_DMA);
+        xSemaphoreTake(paused, portMAX_DELAY);
+        saveSettings();
+        sendCommand(START_AUDIO);
+      }
+    }
+    if (millis()-lastDraw >= 40) {
+      lastDraw = millis();
+      oled.clear();
+      if (measuring) {
+        oled.font(SF_Font_x2_P16);
+        oled.cursor(0, 8, StrCenter);
+        oled.print("Тишина");
+        oled.drawPrint();
+        if (spectrum.progress) oled.rect(0, 40, 128*spectrum.progress/150, 16, ADD_UP, FILL);
+      } else if (menu) Menu_OLED();
+      else if (spectrum.idle) IDLE_OLED();
+      else Vizual_OLED();
+      oled.display();
+
+    }
+    vTaskDelay(pdMS_TO_TICKS(5)); // Уступаем процессор между опросами кнопок.
+  }
+}
+
+// ============================================================================
+// ЯДРО 1 — ЗАПУСК, DMA, FFT И ЛЕНТА. В Arduino Dev Module setup и loop
+// уже закреплены за ядром 1. Задачу интерфейса явно закрепляем за ядром 0.
+// ============================================================================
+static_assert(ARDUINO_RUNNING_CORE == 1, "Arduino loop must run on core 1");
+void setup() {
+  Serial.begin(115200);
+  Serial.printf("DMA / FFT / LED: core %d\n", xPortGetCoreID());
+  commands = xQueueCreate(4, sizeof(Command));
+  spectra = xQueueCreate(1, sizeof(Spectrum));
+  calibration = xQueueCreate(1, sizeof(AudioSettings));
+  paused = xSemaphoreCreateBinary();
+  Analyzer::check(commands && spectra && calibration && paused ? ESP_OK : ESP_ERR_NO_MEM, "queues");
+  Analyzer::check(xTaskCreatePinnedToCore(taskCore0, "UI", 8192, nullptr, 1,
+                  nullptr, 0) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM, "UI task");
+}
+
+static bool activeAudio;
+
+// Пока открыт стартовый выбор длины, поток DMA ещё не запущен.
+// Не освобождаем передающий буфер RMT до окончания предыдущей передачи.
+static void handleCommand(const Command &cmd) {
+  if (cmd.type == PAUSE_DMA) {
+    Analyzer::stopAudio();
+    activeAudio = false;
+    xSemaphoreGive(paused);
+    return;
+  }
+  if (cmd.type == START_AUDIO) {
+    activeAudio = true;
+    return;
+  }
+  ledSettings = cmd.settings;
+  if (cmd.type == PREVIEW_LENGTH) {
+    while (!strip.canShow()) vTaskDelay(1);
+    if (NUM_LEDS != ledSettings.numLeds) {
+      NUM_LEDS = ledSettings.numLeds;
+      Analyzer::check(strip.begin(NUM_LEDS, LED_PIN) ? ESP_OK : ESP_FAIL, "RMT");
+      strip.setGammaCorrection(true);
+      strip.setBrightness(map(ledSettings.brightness, 50, 100, 127, 255));
+    }
+    for (int i = 0; i < NUM_LEDS; ++i)
+      strip.setPixelHSV(i, map(i, 0, NUM_LEDS, 0, 255), 255, 255);
+    strip.show();
+    return;
+  }
+  Analyzer::audio = cmd.sound;
+  if (cmd.type == INIT_DEVICE) {
+    Analyzer::initAudio();
+    NUM_LEDS = ledSettings.numLeds;
+    Analyzer::check(strip.begin(NUM_LEDS, LED_PIN) ? ESP_OK : ESP_FAIL, "RMT");
+    strip.setGammaCorrection(true);
+    strip.clear();
+    strip.show();
+  }
+  strip.setBrightness(map(ledSettings.brightness, 50, 100, 127, 255));
+  Analyzer::gate.enabled = cmd.sound.enabled;
+  if (cmd.type == LEARN_NOISE) {
+    Analyzer::learning = true;
+    Analyzer::gate.collected = Analyzer::musicSteps = 0;
+  }
+  Analyzer::resetLevels();
+}
+
+// Основной цикл ядра 1. Ждём команду только до запуска и при записи EEPROM.
+// В рабочем режиме читаем очередь без ожидания, затем ждём порцию DMA.
+void loop() {
+  static BandData band_data_copy[NUM_BANDS] = {};
+  static Spectrum frame = {};
+  static uint32_t lastScreen;
+  Command cmd;
+  if (xQueueReceive(commands, &cmd, activeAudio ? 0 : portMAX_DELAY) == pdTRUE) {
+    handleCommand(cmd);
+    if (!activeAudio) return;
+  }
+  if (!Analyzer::nextBlock()) return;
+  if (Analyzer::learning) {
+    memset(band_data_copy, 0, sizeof(band_data_copy));
+    if (Analyzer::learnBlock()) xQueueOverwrite(calibration, &Analyzer::audio);
   } else {
     Analyzer::update(band_data_copy);
-  }
-  // Перед записью во флеш останавливаем DMA, после неё начинаем с целого окна.
-  // Просмотр меню без изменений не вызывает запись и перерыв в измерениях.
-  if (menuExitTrigger.FT(menu)) {
-    currentMenuMode = MENU_MODE_EFFECT;
-    if (dirty) {
-      Analyzer::stopAudio();
-      saveSettings();
-    }
   }
   // За 40 мс сохраняем максимум каждого канала, чтобы короткий удар
   // между обновлениями OLED не пропал при нулевом времени спада.
@@ -650,20 +725,9 @@ void loop() {
     frame.levels[i] = std::max(frame.levels[i], band_data_copy[i].level);
   if (millis()-lastScreen >= 40) {
     lastScreen = millis();
-    frame.settings = currentSettings;
-    frame.mode = currentMenuMode;
-    frame.item = currentMenuItem;
-    frame.menu = menu;
     frame.idle = FlagIDLE;
-    frame.learning = Analyzer::learning;
-    frame.progress = Analyzer::gate.collected;
-    frame.enabled = audio.enabled;
-    frame.calibrated = audio.calibrated;
-    frame.gain = audio.gain;
-    frame.rate = audio.rate;
-    frame.view = audio.view;
-    frame.revision = revision;
-    xQueueOverwrite(screens, &frame);
+    frame.progress = Analyzer::learning ? Analyzer::gate.collected : 0;
+    xQueueOverwrite(spectra, &frame);
     memset(frame.levels, 0, sizeof(frame.levels));
   }
   if (Analyzer::learning) {
@@ -685,7 +749,7 @@ void loop() {
     // Определяем, какой эффект рисовать СЕЙЧАС
   uint8_t effect_to_draw;
 
-  if (currentSettings.currentEffect == 5) { // 5 - это "Авто"
+  if (ledSettings.currentEffect == 5) { // 5 - это "Авто"
     // Мы в режиме автопереключения
     if (autoCycleTimer.Gen(TIMERAUTOCYCLE)) {  
         // Прошло 3 секунды, переключаем на следующий эффект
@@ -694,7 +758,7 @@ void loop() {
     effect_to_draw = auto_effect_index; // Рисуем тот эффект, на который указывает наш счетчик
   } else {
     // Мы в обычном режиме, просто рисуем выбранный эффект
-    effect_to_draw = currentSettings.currentEffect;
+    effect_to_draw = ledSettings.currentEffect;
     // Сбрасываем таймер и счетчик авто-режима, чтобы при следующем входе
     // в "Авто" он начал с первого эффекта и полного интервала.
     autoCycleTimer.Reset();  // Изменено: TRes() -> Reset()
@@ -706,7 +770,7 @@ void loop() {
     FlagIDLE = false;
     if (strip.canShow()) {
 
-      strip.fillColor(backgr_colors[currentSettings.backgroundColor], BACKGROUND_BRIGHTNESS);
+      strip.fillColor(backgr_colors[ledSettings.backgroundColor], BACKGROUND_BRIGHTNESS);
       switch(effect_to_draw){
           case 0:
             ColorMuzik(band_data_copy);
@@ -737,9 +801,9 @@ void loop() {
     FlagIDLE = true;
     if(strip.canShow()){
       uint32_t comets_bg_color = strip.Color(
-        ((uint16_t)backgr_colors_rgb[currentSettings.backgroundColor][0] * BACKGROUND_BRIGHTNESS) >> 8, // R
-        ((uint16_t)backgr_colors_rgb[currentSettings.backgroundColor][1] * BACKGROUND_BRIGHTNESS) >> 8, // G
-        ((uint16_t)backgr_colors_rgb[currentSettings.backgroundColor][2] * BACKGROUND_BRIGHTNESS) >> 8  // B
+        ((uint16_t)backgr_colors_rgb[ledSettings.backgroundColor][0] * BACKGROUND_BRIGHTNESS) >> 8, // R
+        ((uint16_t)backgr_colors_rgb[ledSettings.backgroundColor][1] * BACKGROUND_BRIGHTNESS) >> 8, // G
+        ((uint16_t)backgr_colors_rgb[ledSettings.backgroundColor][2] * BACKGROUND_BRIGHTNESS) >> 8  // B
       );
       // Вызываем эффект "Кометы", передавая чистый цвет.
       strip.runCometsEffect(
@@ -809,8 +873,8 @@ void effect_Stroboscope(BandData* band_data) {
             max_level = band_data[i].level;
         }
     }
-    // 6. Берем базовый цвет фона из массива backgr_colors[currentSettings.backgroundColor];
-    strip.fillColor(backgr_colors[currentSettings.backgroundColor],constrain(max_level, BACKGROUND_BRIGHTNESS, 255));
+    // 6. Берем базовый цвет фона из массива backgr_colors[ledSettings.backgroundColor];
+    strip.fillColor(backgr_colors[ledSettings.backgroundColor],constrain(max_level, BACKGROUND_BRIGHTNESS, 255));
 }
 //****************************************************************************************
 // --- Эффект "VU-метр" (ОПТИМИЗИРОВАННЫЙ) ---
