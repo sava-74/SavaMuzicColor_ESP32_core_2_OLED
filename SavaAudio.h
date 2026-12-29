@@ -29,13 +29,16 @@ alignas(4) static uint8_t raw[BYTES];
 static adc_continuous_data_t samples[HOP];
 static uint16_t signalData[N];
 alignas(16) static float fft[2*N];
-static float hann[N], weights, magnitude[N/2];
+static float hann[N], weights;
 // Границы включительно. Каждый бин учитываем ровно один раз.
 // 250, 500, 1000, 2000, 3000, 5000, 8000, 12000 Гц при шаге 62,5 Гц.
 constexpr int musicLast[] = {4, 8, 16, 32, 48, 80, 128, 192};
 // Последняя граница включительна. При 32 кГц и 512 точках бин 192 соответствует 12 кГц.
 constexpr int lastMusicBin = musicLast[sizeof(musicLast) / sizeof(musicLast[0]) - 1];
 static_assert(lastMusicBin < N/2, "Music bands must stay below Nyquist");
+// Сохраняем прямую индексацию по номеру бина в measureMusic(). С учётом
+// неиспользуемого нулевого элемента для диапазона до 12 кГц нужны 193 числа float.
+static float magnitude[lastMusicBin + 1];
 struct MusicFrame {
   float peak[8], energy[8];
 };
