@@ -1,10 +1,10 @@
 /*
   SavaFFTBench — замер обработки звука на ESP32-WROOM-32D, GPIO39.
-  Одна задача Arduino, без OLED и ленты. В режиме замеров Serial только между сериями.
-  В режиме импульсов передаём восемь уровней без остановки АЦП. Порт 115200.
+  Режимы 0 и 1 работают без OLED. В режиме 2 экран обслуживает задача на ядре 0.
+  Лента и EEPROM не используются. Порт 115200.
 */
 #ifndef PULSE_TEST
-#define PULSE_TEST 1         // 1 — непрерывная запись импульсов, 0 — таблицы BENCH
+#define PULSE_TEST 2         // 2 — музыка P/E, 1 — прежние импульсы, 0 — таблицы BENCH
 #endif
 #ifndef FFT_POINTS
 #define FFT_POINTS 512       // 512 или 256 отсчётов на одно преобразование
@@ -46,6 +46,10 @@ static uint16_t signalData[N];
 alignas(16) static float fft[2*N];
 static float hann[N], weights, magnitude[N/2];
 static volatile float bands[8];  // Сохраняем результат даже без дисплея и ленты.
+#if PULSE_TEST == 2
+static_assert(N == 512 && HOP == 128 && RUN_FFT, "Музыка: 512 точек, 75%, RUN_FFT 1");
+#include "MusicCompare.h"
+#endif
 
 // Времена в мкс. Вычитание без знака работает и при переходе таймера через ноль.
 static inline uint32_t usNow() { return (uint32_t)esp_timer_get_time(); }
@@ -84,6 +88,9 @@ void setup() {
   Serial.setTxBufferSize(2048);
 #endif
   Serial.begin(115200);
+#if PULSE_TEST == 2
+  check(startMusicDisplay(), "OLED task");
+#endif
   ready = xQueueCreate(DEPTH, sizeof(uint32_t));
   check(ready ? ESP_OK : ESP_ERR_NO_MEM, "queue");
 #if RUN_FFT
@@ -162,7 +169,11 @@ static const char *processBlock(int j, uint32_t start) {
   next = usNow();
   timings[MAG][j] = next - t;
   t = next;
-  // Границы SavaFFT8 в бинах сетки 512. Пересчитываем при смене длины FFT.
+#if PULSE_TEST == 2
+  // Два способа измерить один спектр. Дополнительного преобразования нет.
+  measureMusic(magnitude);
+#else
+  // Старую сетку сохраняем для повторения предыдущих опытов.
   constexpr int last[] = {2,5,11,22,44,87,143,192};
   int k = 1;
   for (int b = 0; b < 8; ++b) {
@@ -170,6 +181,7 @@ static const char *processBlock(int j, uint32_t start) {
     for (; k <= last[b]*N/512; ++k) best = fmaxf(best, magnitude[k]);
     bands[b] = 20.0f*log10f(fmaxf(best/2048.0f, 1e-6f));
   }
+#endif
   timings[BANDS_DB][j] = usNow() - t;
 #endif
   return nullptr;
@@ -196,6 +208,9 @@ void loop() {
     check(adc_continuous_stop(adc), "stop");
     check(adc_continuous_flush_pool(adc), "flush");
     running = false;
+#if PULSE_TEST == 2
+    resetMusic();
+#endif
     ++seq;
     Serial.printf("INVALID %s ovf=%lu lost=%lu\n", error ? error : "DMA",
                   (unsigned long)overflows, (unsigned long)lostMarks);
@@ -205,6 +220,9 @@ void loop() {
     --warmup;
     return;
   }
+#if PULSE_TEST == 2
+  publishMusic(seq++);
+#else
   // Строка P, номер шага, шаг в отсчётах, затем 8 байтов в HEX.
   // Каждый байт — ослабление относительно полной шкалы с шагом 0,5 дБ.
   char line[40];
@@ -217,6 +235,7 @@ void loop() {
   }
   line[len++] = '\n';
   if (Serial.availableForWrite() >= len) Serial.write((const uint8_t *)line, len);
+#endif
 }
 #else
 void loop() {
