@@ -214,11 +214,21 @@ static bool nextBlock() {
                       ? processBlock() : "timeout";
   if (error || lostMarks || overflows) {
     stopAudio();
+#if SAVA_PERF
+    // Счётчики читаем после остановки, пока прерывание DMA их не изменяет.
+    Perf::stats.ovf += overflows;
+    Perf::stats.lost += lostMarks;
+    ++Perf::stats.restarts;
+#else
     Serial.printf("DMA restart %s ovf=%lu lost=%lu\n", error ? error : "DMA",
                   (unsigned long)overflows, (unsigned long)lostMarks);
+#endif
     return false;
   }
   if (warmup) { --warmup; return false; }
+#if SAVA_PERF
+  Perf::readyUs = stamp; // Время готовности именно этой порции в прерывании.
+#endif
   return true;
 }
 

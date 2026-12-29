@@ -7,6 +7,11 @@
 ######################################################################
 */
 
+// 1 — минутные замеры через монитор порта 115200, 0 — полностью убрать диагностику.
+#ifndef SAVA_PERF
+#define SAVA_PERF 1
+#endif
+
 #include "SavaGFX_OLED.h"
 #include "SavaOLED_ESP32.h"                                // библиотека дисплея OLED
 #include "Fonts/SF_Font_P8.h"                              // шрифт 8px
@@ -148,6 +153,9 @@ Star starPool[MAX_STARS]; // Глобальный массив-"пул" для �
 //--- прототипы функций ---
 //****************************************************************************************
 
+#if SAVA_PERF
+#include "SavaPerf.h"
+#endif
 #include "SavaAudio.h"
 static_assert(sizeof(Settings) <= 24 && 24 + sizeof(AudioSettings) <= EEPROM_SIZE);
 
@@ -608,6 +616,9 @@ static void taskCore0(void *) {
     }
     const bool pressed = !measuring && buttonsH();
     const bool menu = menuTimeoutTimer.TOF(MENU_TIMEOUT, pressed || measuring);
+#if SAVA_PERF
+    Perf::service(menu);
+#endif
     if (menuExitTrigger.FT(menu)) {
       currentMenuMode = MENU_MODE_EFFECT;
       if (dirty) {
@@ -643,7 +654,16 @@ static void taskCore0(void *) {
 // ============================================================================
 static_assert(ARDUINO_RUNNING_CORE == 1, "Arduino loop must run on core 1");
 void setup() {
+#if SAVA_PERF
+  // Буфер вмещает весь отчёт. Отправка идёт из задачи интерфейса.
+  Serial.setTxBufferSize(2048);
+  Perf::reports = xQueueCreate(1, sizeof(Perf::Report));
+#endif
   Serial.begin(115200);
+#if SAVA_PERF
+  Analyzer::check(Perf::reports ? ESP_OK : ESP_ERR_NO_MEM, "PERF queue");
+  Serial.println("PERF ON 60s / B = reset");
+#endif
   Serial.printf("DMA / FFT / LED: core %d\n", xPortGetCoreID());
   commands = xQueueCreate(4, sizeof(Command));
   spectra = xQueueCreate(1, sizeof(Spectrum));
@@ -660,6 +680,11 @@ static bool activeAudio;
 // Не освобождаем передающий буфер RMT до окончания предыдущей передачи.
 static void handleCommand(const Command &cmd) {
   if (cmd.type == PAUSE_DMA) {
+#if SAVA_PERF
+    // Пауза включает остановку, запись EEPROM и набор полного окна после пуска.
+    Perf::pauseStart = uint32_t(esp_timer_get_time());
+    Perf::saving = true;
+#endif
     Analyzer::stopAudio();
     activeAudio = false;
     xSemaphoreGive(paused);
@@ -712,6 +737,10 @@ void loop() {
     handleCommand(cmd);
     if (!activeAudio) return;
   }
+#if SAVA_PERF
+  Perf::tick(NUM_LEDS);
+  const bool calibrationBlock = Analyzer::learning;
+#endif
   if (!Analyzer::nextBlock()) return;
   if (Analyzer::learning) {
     memset(band_data_copy, 0, sizeof(band_data_copy));
@@ -719,6 +748,9 @@ void loop() {
   } else {
     Analyzer::update(band_data_copy);
   }
+#if SAVA_PERF
+  Perf::levelsDone(calibrationBlock);
+#endif
   // За 40 мс сохраняем максимум каждого канала, чтобы короткий удар
   // между обновлениями OLED не пропал при нулевом времени спада.
   for (int i = 0; i < NUM_BANDS; ++i)
@@ -736,6 +768,9 @@ void loop() {
   }
   // Пока RMT передаёт длинную ленту, продолжаем FFT и копим атаки.
   if (!strip.canShow()) return;
+#if SAVA_PERF
+  const uint32_t frameBegin = uint32_t(esp_timer_get_time());
+#endif
   int totalLevelForIdleCheck = 0;
   for (int i = 0; i < NUM_BANDS; i++) {
     totalLevelForIdleCheck += band_data_copy[i].level;
@@ -796,6 +831,9 @@ void loop() {
       }
       
       strip.show();
+#if SAVA_PERF
+      Perf::sent(frameBegin, FlagIDLE, effect_to_draw);
+#endif
     }
   }else {
     FlagIDLE = true;
@@ -815,6 +853,9 @@ void loop() {
         1500                      // интервал появлния новых комет в мс
         );
       strip.show();
+#if SAVA_PERF
+      Perf::sent(frameBegin, FlagIDLE, effect_to_draw);
+#endif
     }
   }
 
