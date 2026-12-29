@@ -6,6 +6,9 @@
 #ifndef PULSE_TEST
 #define PULSE_TEST 1         // 1 — непрерывная запись импульсов, 0 — таблицы BENCH
 #endif
+#ifndef BASS_COMPARE
+#define BASS_COMPARE 1       // В потоке сравниваем первые три полосы с отдельной НЧ-ветвью.
+#endif
 #ifndef FFT_POINTS
 #define FFT_POINTS 512       // 512 или 256 отсчётов на одно преобразование
 #endif
@@ -47,6 +50,61 @@ alignas(16) static float fft[2*N];
 static float hann[N], weights, magnitude[N/2];
 static volatile float bands[8];  // Сохраняем результат даже без дисплея и ленты.
 
+#if PULSE_TEST && BASS_COMPARE
+static_assert(N == 512 && HOP == 128, "Для сравнения НЧ нужны 512 точек и 75% перекрытия");
+constexpr int TAPS = 63, DECIM = 4, NEW_LOW = HOP/DECIM;
+static float lowData[N], fir[TAPS], lowDb[3];
+
+// Перед прореживанием подавляем верхние частоты, иначе они отразятся в басах.
+// Симметричный фильтр с окном Блэкмана. Задержка 31 исходный отсчёт (0,97 мс).
+static void initLow() {
+  float sum = 0;
+  for (int i = 0; i < TAPS; ++i) {
+    const int d = i - TAPS/2;
+    const float w = 2*PI*i/(TAPS-1);
+    const float fc = 1800.0f/FS;
+    const float sinc = d ? sinf(2*PI*fc*d)/(PI*d) : 2*fc;
+    fir[i] = sinc*(0.42f - 0.5f*cosf(w) + 0.08f*cosf(2*w));
+    sum += fir[i];
+  }
+  for (float &v : fir) v /= sum;
+}
+
+// Используем тот же поток PAIR и те же 512 коэффициентов Ханна.
+// Быстрый спектр уже сохранён в bands, поэтому буфер FFT можно переиспользовать.
+static bool analyzeLow() {
+  memmove(lowData, lowData+NEW_LOW, (N-NEW_LOW)*sizeof(float));
+  for (int i = 0; i < NEW_LOW; ++i) {
+    const int end = N-HOP+(i+1)*DECIM-1;
+    float acc = 0;
+    for (int j = 0; j < TAPS; ++j) acc += fir[j]*signalData[end-j];
+    lowData[N-NEW_LOW+i] = acc;
+  }
+  float mean = 0;
+  for (float v : lowData) mean += v;
+  mean /= N;
+  for (int i = 0; i < N; ++i) {
+    fft[2*i] = (lowData[i]-mean)*hann[i];
+    fft[2*i+1] = 0;
+  }
+  if (dsps_fft2r_fc32(fft, N) != ESP_OK || dsps_bit_rev_fc32(fft, N) != ESP_OK)
+    return false;
+  // Границы посередине старых бинов: 156,25 / 343,75 / 718,75 Гц.
+  // Точный граничный бин относим к следующей полосе. Начинаем с 31,25 Гц.
+  constexpr int limit[] = {10, 22, 46};
+  int k = 2;
+  for (int b = 0; b < 3; ++b) {
+    float peak = 0;
+    for (; k < limit[b]; ++k) {
+      float re = fft[2*k], im = fft[2*k+1];
+      peak = fmaxf(peak, re*re+im*im);
+    }
+    lowDb[b] = 20*log10f(fmaxf(2*sqrtf(peak)/(weights*2048), 1e-6f));
+  }
+  return true;
+}
+#endif
+
 // Времена в мкс. Вычитание без знака работает и при переходе таймера через ноль.
 static inline uint32_t usNow() { return (uint32_t)esp_timer_get_time(); }
 enum Stage { GAP, QUEUED, READ_DMA, UNPACK, MEAN, WINDOWING, TRANSFORM, MAG, BANDS_DB,
@@ -82,6 +140,9 @@ void setup() {
 #if PULSE_TEST
   static_assert(RUN_FFT && HOP >= 128, "Для потока 115200 нужны FFT и шаг не менее 128");
   Serial.setTxBufferSize(2048);
+#if BASS_COMPARE
+  initLow();
+#endif
 #endif
   Serial.begin(115200);
   ready = xQueueCreate(DEPTH, sizeof(uint32_t));
@@ -185,13 +246,17 @@ void loop() {
     xQueueReset(ready);
     lostMarks = 0;
     overflows = 0;
-    warmup = WARMUP;
+    warmup = WARMUP + 1; // Дополнительный шаг заполняет историю фильтра после старта.
     check(adc_continuous_start(adc), "start");
     running = true;
   }
-  uint32_t stamp;
+  uint32_t stamp = 0;
   const char *error = xQueueReceive(ready, &stamp, pdMS_TO_TICKS(200)) == pdTRUE
                       ? processBlock(0, usNow()) : "timeout";
+#if BASS_COMPARE
+  if (!error && !analyzeLow()) error = "lowFFT";
+  const uint32_t elapsed = usNow() - stamp;
+#endif
   if (error || lostMarks || overflows) {
     check(adc_continuous_stop(adc), "stop");
     check(adc_continuous_flush_pool(adc), "flush");
@@ -207,14 +272,22 @@ void loop() {
   }
   // Строка P, номер шага, шаг в отсчётах, затем 8 байтов в HEX.
   // Каждый байт — ослабление относительно полной шкалы с шагом 0,5 дБ.
-  char line[40];
+  char line[48];
   int len = snprintf(line, sizeof(line), "P%08lX %03d ", (unsigned long)seq++, HOP);
   constexpr char hex[] = "0123456789ABCDEF";
-  for (float db : bands) {
+  auto appendDb = [&](float db) {
     int value = constrain((int)lroundf(-2*db), 0, 255);
     line[len++] = hex[value >> 4];
     line[len++] = hex[value & 15];
-  }
+  };
+  for (float db : bands) appendDb(db);
+#if BASS_COMPARE
+  // D: после основных полос идут три НЧ-уровня и 4 HEX-цифры времени в мкс.
+  line[0] = 'D';
+  for (float db : lowDb) appendDb(db);
+  uint32_t dt = elapsed > 65535 ? 65535 : elapsed;
+  for (int shift = 12; shift >= 0; shift -= 4) line[len++] = hex[(dt >> shift) & 15];
+#endif
   line[len++] = '\n';
   if (Serial.availableForWrite() >= len) Serial.write((const uint8_t *)line, len);
 }

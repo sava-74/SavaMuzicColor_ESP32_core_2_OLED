@@ -1,7 +1,7 @@
-param([string]$Port = 'COM8', [switch]$Bands, [switch]$Mix)
+param([string]$Port = 'COM8', [switch]$Bands, [switch]$Mix, [switch]$Bass)
 $ErrorActionPreference = 'Stop'
-if ($Bands -and $Mix) { throw 'Select only one test' }
-$name = if ($Mix) { 'mix' } elseif ($Bands) { 'bands' } else { 'pulses' }
+if (([int]$Bands.IsPresent + [int]$Mix.IsPresent + [int]$Bass.IsPresent) -gt 1) { throw 'Select only one test' }
+$name = if ($Bass) { 'bass' } elseif ($Mix) { 'mix' } elseif ($Bands) { 'bands' } else { 'pulses' }
 $script = Join-Path $PSScriptRoot "$name.py"
 python -X utf8 $script
 if ($LASTEXITCODE) { throw 'WAV generation failed' }
@@ -20,12 +20,18 @@ try {
     do {
         $line = $device.ReadLine().Trim()
         if ($clock.Elapsed.TotalSeconds -gt 6) { throw 'Expected PULSE_TEST=1 and hop=128' }
-    } until ($line -match '^P[0-9A-F]{8} 128 [0-9A-F]{16}$')
+    } until ($line -match '^P[0-9A-F]{8} 128 [0-9A-F]{16}$' -or
+             $line -match '^D[0-9A-F]{8} 128 [0-9A-F]{26}$')
     $out = [IO.StreamWriter]::new($path, $false, [Text.Encoding]::ASCII)
     $clock.Restart()
     $player.Play()
     while ($clock.Elapsed.TotalSeconds -lt 38) {
-        $out.WriteLine($device.ReadLine())
+        $frame = $device.ReadLine()
+        # Прежним тестам передаём только исходные восемь полос.
+        if (!$Bass -and $frame -match '^D([0-9A-F]{8} 128 [0-9A-F]{16})[0-9A-F]{10}$') {
+            $frame = 'P' + $Matches[1]
+        }
+        $out.WriteLine($frame)
     }
 } finally {
     $player.Stop()
