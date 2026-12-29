@@ -730,6 +730,11 @@ static void handleCommand(const Command &cmd) {
     strip.show();
     return;
   }
+  // Сравниваем до замены рабочей копии. Яркость, фон и эффект не меняют звук.
+  // Новый спад применяется со следующей порции DMA к уже накопленным уровням.
+  const bool gainChanged = Analyzer::audio.gain != cmd.sound.gain;
+  const bool viewChanged = Analyzer::audio.view != cmd.sound.view;
+  const bool gateChanged = Analyzer::audio.enabled != cmd.sound.enabled;
   Analyzer::audio = cmd.sound;
   if (cmd.type == INIT_DEVICE) {
     Analyzer::initAudio();
@@ -746,7 +751,8 @@ static void handleCommand(const Command &cmd) {
     Analyzer::learning = true;
     Analyzer::gate.collected = Analyzer::musicSteps = 0;
   }
-  Analyzer::resetLevels();
+  if (cmd.type != APPLY_SETTINGS || gainChanged || viewChanged || gateChanged)
+    Analyzer::resetLevels();
 }
 
 // Основной цикл ядра 1. Ждём команду только до запуска и при записи EEPROM.
