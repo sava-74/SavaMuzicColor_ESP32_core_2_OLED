@@ -874,6 +874,14 @@ void ColorMuzik(BandData* band_data) {
     if (brightness > 30) strip.setPixelColor(i, channel_colors[channel], brightness);
   }
 }
+// Для фона стробоскопа и длины шкалы VU берём наибольший уровень восьми
+// полос за кадр ленты (0…255). Спад уже учтён в level. Значение attack
+// без спада оставляем детектору удара и генератору искр.
+static uint8_t maxBandLevel(const BandData* bands) {
+  uint8_t highest = 0;
+  for (int i = 0; i < NUM_BANDS; ++i) highest = std::max(highest, bands[i].level);
+  return highest;
+}
 //****************************************************************************************
 // --- Эффект стробоскоп ---
 //****************************************************************************************
@@ -907,12 +915,7 @@ void effect_Stroboscope(BandData* band_data) {
         return; 
     }
     // 5. Находим максимальный уровень среди ВСЕХ каналов для фона
-    uint8_t max_level = 0;
-    for (int i = 0; i < NUM_BANDS; i++) {
-        if (band_data[i].level > max_level) {
-            max_level = band_data[i].level;
-        }
-    }
+    const uint8_t max_level = maxBandLevel(band_data);
     // 6. Берем базовый цвет фона из массива backgr_colors[ledSettings.backgroundColor];
     strip.fillColor(backgr_colors[ledSettings.backgroundColor],constrain(max_level, BACKGROUND_BRIGHTNESS, 255));
 }
@@ -926,12 +929,7 @@ void effect_VuMeter_Gradient(BandData* band_data) {
     const int NUM_REPEATS = 2;   // Сколько раз повторить VU-метр на ленте
     // --- Шаг 1: Получаем "громкость" ---
     // Находим максимальный .level (0-255) среди всех каналов.
-    uint8_t max_level = 0;
-    for (int i = 0; i < NUM_BANDS; i++) {
-        if (band_data[i].level > max_level) {
-            max_level = band_data[i].level;
-        }
-    }
+    const uint8_t max_level = maxBandLevel(band_data);
 
     // --- Шаг 2: Расчет "целевой" длины ---
     const int segmentLength = NUM_LEDS / NUM_REPEATS;
