@@ -31,6 +31,7 @@ SavaGFX_OLED gfx(&oled); // Восемь столбиков с пиковыми 
 
 #define EEPROM_SIZE 96  // Первые 24 байта оставляем для старых настроек платы.
 #define EEPROM_MAGIC_KEY        0x1A2E                     // секретный ключ востановления по дефолту памяти                          
+constexpr uint16_t MAX_LEDS = 600; // Верхняя граница настройки и длина кадра предпросмотра.
 static uint16_t NUM_LEDS = 60;                           // кол-во светодиодов в ленте
 //****************************************************************************************
 #define BACKGROUND_BRIGHTNESS   40                         // яркость фона
@@ -422,7 +423,7 @@ void loadSettings() {
     currentSettings.brightness = constrain(currentSettings.brightness, 50, 100);
     if (currentSettings.currentEffect >= NUM_EFFECTS) currentSettings.currentEffect = 0;
     if (currentSettings.backgroundColor >= NUM_BG_OPTIONS) currentSettings.backgroundColor = NUM_BG_OPTIONS - 1;
-    if (currentSettings.numLeds < 60 || currentSettings.numLeds > 600) currentSettings.numLeds = 60;
+    if (currentSettings.numLeds < 60 || currentSettings.numLeds > MAX_LEDS) currentSettings.numLeds = 60;
 
     AudioSettings saved;
     EEPROM.get(24, saved);
@@ -515,7 +516,7 @@ static void initInterface() {
     uint16_t previewLength = 0;
     while(true){
 
-      // При изменении длины только ядро 1 переоткрывает канал RMT.
+      // Отправляем выбранное количество на ядро 1 только при изменении длины.
       if (previewLength != tempNumLeds) {
         previewLength = currentSettings.numLeds = tempNumLeds;
         sendCommand(PREVIEW_LENGTH);
@@ -544,7 +545,7 @@ static void initInterface() {
       bool c_minus = (digitalRead(BTN_MINUS_PIN) == LOW);
         if (c_minus && !local_last_state_minus) { tempNumLeds -= 4; }
         local_last_state_minus = c_minus;
-      tempNumLeds = constrain(tempNumLeds, 60, 600);
+      tempNumLeds = constrain(tempNumLeds, 60, MAX_LEDS);
       bool c_ok = (digitalRead(BTN_OK_PIN) == LOW);
       if(c_ok) {
         EEPROM.put(offsetof(Settings, numLeds), tempNumLeds);
@@ -700,14 +701,19 @@ static void handleCommand(const Command &cmd) {
   ledSettings = cmd.settings;
   if (cmd.type == PREVIEW_LENGTH) {
     while (!strip.canShow()) vTaskDelay(1);
-    if (NUM_LEDS != ledSettings.numLeds) {
-      NUM_LEDS = ledSettings.numLeds;
-      Analyzer::check(strip.begin(NUM_LEDS, LED_PIN) ? ESP_OK : ESP_FAIL, "RMT");
+    // Короткий кадр не гасит старые цвета за последним адресованным пикселем.
+    // Только в стартовом меню выделяем буфер на всю допустимую длину.
+    // После сохранения ESP перезагрузится и откроет RMT на выбранные N.
+    if (NUM_LEDS != MAX_LEDS) {
+      Analyzer::check(strip.begin(MAX_LEDS, LED_PIN) ? ESP_OK : ESP_FAIL, "RMT");
+      NUM_LEDS = MAX_LEDS;
       strip.setGammaCorrection(true);
       strip.setBrightness(map(ledSettings.brightness, 50, 100, 127, 255));
     }
-    for (int i = 0; i < NUM_LEDS; ++i)
-      strip.setPixelHSV(i, map(i, 0, NUM_LEDS, 0, 255), 255, 255);
+    // Передаём N синих точек и чёрный хвост до конца буфера одним кадром.
+    strip.clear();
+    for (uint16_t i = 0; i < ledSettings.numLeds; ++i)
+      strip.setPixelColor(i, BLUE, 160);
     strip.show();
     return;
   }
