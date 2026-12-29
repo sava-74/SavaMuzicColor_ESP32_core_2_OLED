@@ -751,9 +751,12 @@ static void handleCommand(const Command &cmd) {
     Analyzer::learning = true;
     Analyzer::gate.collected = Analyzer::musicSteps = 0;
   }
-  if (cmd.type != APPLY_SETTINGS || gateChanged)
+  if (cmd.type != APPLY_SETTINGS)
     Analyzer::resetLevels();
-  else if (viewChanged)
+  // При включении фильтра убираем хвосты шума. При выключении ранее
+  // закрытые полосы могут сразу дать уровень выше порога атаки. В обоих
+  // случаях первый результат задаёт базу сравнения без события нового пика.
+  else if (viewChanged || gateChanged)
     Analyzer::restartScale();
   else if (gainDelta)
     Analyzer::changeGain(gainDelta);
