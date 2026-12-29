@@ -20,18 +20,12 @@ try {
     do {
         $line = $device.ReadLine().Trim()
         if ($clock.Elapsed.TotalSeconds -gt 6) { throw 'Expected PULSE_TEST=1 and hop=128' }
-    } until ($line -match '^P[0-9A-F]{8} 128 [0-9A-F]{16}$' -or
-             $line -match '^D[0-9A-F]{8} 128 [0-9A-F]{26}$')
+    } until ($line -match '^P[0-9A-F]{8} 128 [0-9A-F]{16}$')
     $out = [IO.StreamWriter]::new($path, $false, [Text.Encoding]::ASCII)
     $clock.Restart()
     $player.Play()
     while ($clock.Elapsed.TotalSeconds -lt 38) {
-        $frame = $device.ReadLine()
-        # Прежним тестам передаём только исходные восемь полос.
-        if (!$Bass -and $frame -match '^D([0-9A-F]{8} 128 [0-9A-F]{16})[0-9A-F]{10}$') {
-            $frame = 'P' + $Matches[1]
-        }
-        $out.WriteLine($frame)
+        $out.WriteLine($device.ReadLine())
     }
 } finally {
     $player.Stop()
