@@ -78,6 +78,18 @@ class Scope:
         button(top, "Открыть запись", self.load)
         self.status = tk.Label(top, text="Выберите порт и нажмите «Подключить»", bg=BG, fg=GREEN)
         self.status.pack(side="left", padx=8)
+        # Ширина окна в отсчётах. Подписи пересчитываем по Fs текущего кадра.
+        self.span = 512
+        self.offset = 0
+        sweep = tk.Frame(root, bg=BG)
+        sweep.pack(fill="x", padx=16, pady=(0, 8))
+        tk.Label(sweep, text="Развёртка, мс", fg=WHITE, bg=BG).pack(side="left")
+        self.scales = {}
+        for size in (16, 32, 64, 128, 256, 512):
+            self.scales[size] = button(sweep, "", lambda n=size: self.zoom(n))
+        tk.Label(sweep, text="Участок", fg=WHITE, bg=BG).pack(side="left", padx=8)
+        self.pan = ttk.Scale(sweep, from_=0, to=1, command=self.move)
+        self.pan.pack(side="left", fill="x", expand=True)
         bottom = tk.Frame(root, bg=BG)
         bottom.pack(side="bottom", fill="x", padx=12, pady=8)
         button(bottom, "◀ Назад", lambda: self.step(-1))
@@ -91,6 +103,8 @@ class Scope:
         self.canvas = tk.Canvas(root, bg=PANEL, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True, padx=16)
         self.canvas.bind("<Configure>", lambda e: self.draw())
+        self.canvas.bind("<MouseWheel>", lambda e: self.zoom(
+            max(16, self.span//2) if e.delta > 0 else min(512, self.span*2)))
         root.bind("<Left>", lambda e: self.step(-1))
         root.bind("<Right>", lambda e: self.step(1))
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -222,8 +236,24 @@ class Scope:
                              state="normal" if self.device else "disabled")
         self.go.configure(text="В эфир" if self.device else "В конец")
 
+    def zoom(self, span):
+        # Сохраняем середину выбранного участка при смене масштаба.
+        self.offset = max(0, min(512-span, self.offset + (self.span-span)//2))
+        self.span = span
+        self.draw()
+
+    def move(self, value):
+        self.offset = max(0, min(512-self.span, round(float(value))))
+        self.draw()
+
     def draw(self):
         self.timeline()
+        fs = self.history.frames[self.index].fs if self.history.frames else 32000
+        for size, b in self.scales.items():
+            b.configure(text=f"{1000*size/fs:g}".replace(".", ","),
+                        bg="#096953" if size == self.span else PANEL)
+        self.pan.configure(to=max(1, 512-self.span), value=self.offset,
+                           state="disabled" if self.span == 512 else "normal")
         c = self.canvas
         c.delete("all")
         w, h = c.winfo_width(), c.winfo_height()
@@ -254,15 +284,20 @@ class Scope:
         for i in range(9):
             x = left + (right-left)*i/8
             c.create_line(x, top, x, base, fill="#365064")
-            label(x, base+18, f"{64000*i/f.fs:g}", 12)
+            ms = 1000*(self.offset + self.span*i/8)/f.fs
+            label(x, base+18, f"{ms:.4f}".rstrip("0").rstrip(".").replace(".", ","), 12)
         label(10, base+18, "мс", 12, WHITE, "w")
         if f.x is not None:
             c.create_line(left, y(f.mean), right, y(f.mean), fill="#ffd875", dash=(6, 5))
-            pts = [(left+i*(right-left)/512, y(v)) for i, v in enumerate(f.x)]
+            # Включаем точку на правой границе, если она ещё внутри блока.
+            samples = f.x[self.offset:self.offset+self.span+1]
+            pts = [(left+i*(right-left)/self.span, y(v)) for i, v in enumerate(samples)]
             c.create_line(pts, fill=GREEN, width=2)
-            for (x, yy), v in zip(pts, f.x):
+            for (x, yy), v in zip(pts, samples):
                 if v <= 2 or v >= 4093:
                     c.create_oval(x-2, yy-2, x+2, yy+2, fill="#ff7968", outline="")
+                elif self.span <= 64:
+                    c.create_oval(x-3, yy-3, x+3, yy+3, fill=WHITE, outline="")
         else:
             label(w/2, (top+base)/2, "Нет снимка WAVE")
         label(20, base+51, "ЭФИР" if self.live else "ИСТОРИЯ", 14, GREEN, "w")
