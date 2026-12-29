@@ -1,15 +1,17 @@
-param([string]$Port = 'COM8')
+param([string]$Port = 'COM8', [switch]$Bands)
 $ErrorActionPreference = 'Stop'
-$script = Join-Path $PSScriptRoot 'pulses.py'
+$name = if ($Bands) { 'bands' } else { 'pulses' }
+$script = Join-Path $PSScriptRoot "$name.py"
 python -X utf8 $script
 if ($LASTEXITCODE) { throw 'WAV generation failed' }
 $folder = Join-Path $PSScriptRoot 'logs'
-$player = [System.Media.SoundPlayer]::new((Join-Path $folder 'pulses.wav'))
+$player = [System.Media.SoundPlayer]::new((Join-Path $folder "$name.wav"))
 $player.Load()
 $device = [System.IO.Ports.SerialPort]::new($Port, 115200)
 $device.ReadTimeout = 3000
 $device.ReadBufferSize = 65536
-$path = Join-Path $folder ("pulse_{0:yyyyMMdd_HHmmss_fff}.log" -f (Get-Date))
+$prefix = if ($Bands) { 'bands' } else { 'pulse' }
+$path = Join-Path $folder ("${prefix}_{0:yyyyMMdd_HHmmss_fff}.log" -f (Get-Date))
 try {
     $device.Open()
     # До воспроизведения проверяем режим скетча и шаг DMA.
