@@ -287,6 +287,9 @@ static bool learnBlock() {
   gate.enabled = true;
   learning = false;
   resetLevels();
+  // После шести секунд замера прежняя история атак устарела. Первый рабочий
+  // блок с новыми порогами заполнит previous без сравнения сигнала с нулём.
+  rebase = true;
   return true;
 }
 
