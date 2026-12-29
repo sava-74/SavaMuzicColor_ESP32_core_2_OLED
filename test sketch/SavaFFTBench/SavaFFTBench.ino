@@ -1,20 +1,22 @@
 /*
   SavaFFTBench — замер обработки звука на ESP32-WROOM-32D, GPIO39.
-  Одна задача Arduino. Внутри серии нет Serial, I2C, ленты и delay.
-  Между сериями приём остановлен. Отчёт читается в мониторе порта 115200.
+  Одна задача Arduino, без OLED и ленты. В режиме замеров Serial только между сериями.
+  В режиме импульсов передаём восемь уровней без остановки АЦП. Порт 115200.
 */
+#ifndef PULSE_TEST
+#define PULSE_TEST 1         // 1 — непрерывная запись импульсов, 0 — таблицы BENCH
+#endif
 #ifndef FFT_POINTS
 #define FFT_POINTS 512       // 512 или 256 отсчётов на одно преобразование
 #endif
 #ifndef OVERLAP_PERCENT
-#define OVERLAP_PERCENT 0    // 0, 50 или 75 процентов окна из предыдущего кадра
+#define OVERLAP_PERCENT 75    // 0, 50 или 75 процентов окна из предыдущего кадра
 #endif
 #ifndef RUN_FFT
 #define RUN_FFT 1            // 0 — отдельно измерить приём и распаковку DMA
 #endif
 
 #include <Arduino.h>
-#include <esp_idf_version.h>
 #include <esp_adc/adc_continuous.h>
 #include <esp_timer.h>
 #include <esp_dsp.h>
@@ -50,8 +52,10 @@ static inline uint32_t usNow() { return (uint32_t)esp_timer_get_time(); }
 enum Stage { GAP, QUEUED, READ_DMA, UNPACK, MEAN, WINDOWING, TRANSFORM, MAG, BANDS_DB,
              WORK, RESPONSE, STAGES };
 static uint32_t timings[STAGES][COUNT];
+#if !PULSE_TEST
 static const char *names[] = {"period", "queue", "read", "unpack", "mean", "hann",
                               "fft", "magnitude", "bands", "work", "ready_to_done"};
+#endif
 
 // Прерывание только ставит метку готовности в очередь и будит задачу.
 // Сами отсчёты остаются в штатном пуле драйвера. При потере метки серия недостоверна.
@@ -75,6 +79,10 @@ static void check(esp_err_t err, const char *where) {
 }
 
 void setup() {
+#if PULSE_TEST
+  static_assert(RUN_FFT && HOP >= 128, "Для потока 115200 нужны FFT и шаг не менее 128");
+  Serial.setTxBufferSize(2048);
+#endif
   Serial.begin(115200);
   ready = xQueueCreate(DEPTH, sizeof(uint32_t));
   check(ready ? ESP_OK : ESP_ERR_NO_MEM, "queue");
@@ -99,11 +107,6 @@ void setup() {
   mode.adc_pattern = &input;
   mode.sample_freq_hz = FS;
   mode.conv_mode = ADC_CONV_SINGLE_UNIT_1;
-#if ESP_IDF_VERSION_MAJOR < 6
-  // В Arduino-ESP32 3.x указываем формат классического ESP32 явно.
-  // В ESP-IDF 6 (ядро 4.x) поле устарело, оставляем нулевую инициализацию mode.
-  mode.format = ADC_DIGI_OUTPUT_FORMAT_TYPE1;
-#endif
   check(adc_continuous_config(adc, &mode), "ADC config");
   adc_continuous_evt_cbs_t events = {};
   events.on_conv_done = onFrame;
@@ -172,6 +175,50 @@ static const char *processBlock(int j, uint32_t start) {
   return nullptr;
 }
 
+#if PULSE_TEST
+void loop() {
+  // Номер увеличивается и при пропуске отправки. Разрыв виден в журнале.
+  static uint32_t seq = 0;
+  static bool running = false;
+  static int warmup;
+  if (!running) {
+    xQueueReset(ready);
+    lostMarks = 0;
+    overflows = 0;
+    warmup = WARMUP;
+    check(adc_continuous_start(adc), "start");
+    running = true;
+  }
+  uint32_t stamp;
+  const char *error = xQueueReceive(ready, &stamp, pdMS_TO_TICKS(200)) == pdTRUE
+                      ? processBlock(0, usNow()) : "timeout";
+  if (error || lostMarks || overflows) {
+    check(adc_continuous_stop(adc), "stop");
+    check(adc_continuous_flush_pool(adc), "flush");
+    running = false;
+    ++seq;
+    Serial.printf("INVALID %s ovf=%lu lost=%lu\n", error ? error : "DMA",
+                  (unsigned long)overflows, (unsigned long)lostMarks);
+    return;
+  }
+  if (warmup > 0) {
+    --warmup;
+    return;
+  }
+  // Строка P, номер шага, шаг в отсчётах, затем 8 байтов в HEX.
+  // Каждый байт — ослабление относительно полной шкалы с шагом 0,5 дБ.
+  char line[40];
+  int len = snprintf(line, sizeof(line), "P%08lX %03d ", (unsigned long)seq++, HOP);
+  constexpr char hex[] = "0123456789ABCDEF";
+  for (float db : bands) {
+    int value = constrain((int)lroundf(-2*db), 0, 255);
+    line[len++] = hex[value >> 4];
+    line[len++] = hex[value & 15];
+  }
+  line[len++] = '\n';
+  if (Serial.availableForWrite() >= len) Serial.write((const uint8_t *)line, len);
+}
+#else
 void loop() {
   // Ожидаем окончания передачи прошлого отчёта только при остановленном АЦП.
   Serial.flush();
@@ -228,3 +275,4 @@ void loop() {
                   (unsigned long)row[COUNT-1]);
   }
 }
+#endif
