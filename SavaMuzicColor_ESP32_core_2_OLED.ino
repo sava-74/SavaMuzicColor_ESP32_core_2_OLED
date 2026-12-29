@@ -751,8 +751,10 @@ static void handleCommand(const Command &cmd) {
     Analyzer::learning = true;
     Analyzer::gate.collected = Analyzer::musicSteps = 0;
   }
-  if (cmd.type != APPLY_SETTINGS || viewChanged || gateChanged)
+  if (cmd.type != APPLY_SETTINGS || gateChanged)
     Analyzer::resetLevels();
+  else if (viewChanged)
+    Analyzer::restartScale();
   else if (gainDelta)
     Analyzer::changeGain(gainDelta);
 }
