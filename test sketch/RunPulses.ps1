@@ -1,6 +1,7 @@
-param([string]$Port = 'COM8', [switch]$Bands)
+param([string]$Port = 'COM8', [switch]$Bands, [switch]$Mix)
 $ErrorActionPreference = 'Stop'
-$name = if ($Bands) { 'bands' } else { 'pulses' }
+if ($Bands -and $Mix) { throw 'Select only one test' }
+$name = if ($Mix) { 'mix' } elseif ($Bands) { 'bands' } else { 'pulses' }
 $script = Join-Path $PSScriptRoot "$name.py"
 python -X utf8 $script
 if ($LASTEXITCODE) { throw 'WAV generation failed' }
@@ -10,7 +11,7 @@ $player.Load()
 $device = [System.IO.Ports.SerialPort]::new($Port, 115200)
 $device.ReadTimeout = 3000
 $device.ReadBufferSize = 65536
-$prefix = if ($Bands) { 'bands' } else { 'pulse' }
+$prefix = if ($name -eq 'pulses') { 'pulse' } else { $name }
 $path = Join-Path $folder ("${prefix}_{0:yyyyMMdd_HHmmss_fff}.log" -f (Get-Date))
 try {
     $device.Open()
