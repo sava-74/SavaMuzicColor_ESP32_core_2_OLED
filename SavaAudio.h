@@ -7,7 +7,7 @@
 struct AudioSettings {
   uint32_t key = 0x53415631;
   int8_t gain = 0;            // Прибавка после сравнения с фоном, дБ.
-  uint8_t view = 0;           // 0 — пара P/E, 1 — пик, 2 — энергия.
+  uint8_t view = 1;           // 1 — пик, 2 — энергия для обоих выходов.
   uint8_t rate = 4;           // Индекс времени спада от полной высоты до нуля.
   uint8_t enabled = 0;
   uint8_t calibrated = 0;
@@ -94,7 +94,7 @@ struct MusicGate {
 
 static MusicGate gate;
 static bool learning;
-static float bars[2][8];
+static float bars[8];
 static uint8_t previous[8];
 
 // Один владелец всех буферов — loop на ядре 1. В прерывании только
@@ -249,24 +249,21 @@ static bool learnBlock() {
 }
 
 // Быстрая атака для искр и стробоскопа берётся до спада. Общая огибающая
-// питает столбики и яркость ленты. В парном режиме лента следует левому P.
+// питает столбики и яркость ленты. Оба выхода используют один режим.
 static void update(BandData *data) {
   const int ms = releaseMs[audio.rate];
   const float drop = ms ? 255.0f * 4 / ms : 255.0f;
   for (int i = 0; i < 8; ++i) {
-    for (int m = 0; m < 2; ++m) {
-      const float db = m ? currentMusic.energy[i] : currentMusic.peak[i];
-      const float h = gate.pass(m,i,db) ? constrain(db+audio.gain+48, 0.f, 47.f) : 0.f;
-      const uint8_t raw = lroundf(h * (255.f/47));
-      bars[m][i] = fmaxf(raw, bars[m][i]-drop);
-      if (m == (audio.view == 2)) {
-        data[i].isNewPeak |= raw > previous[i]+25;
-        previous[i] = raw;
-        data[i].attack = std::max(data[i].attack, raw);
-        // Максимум за время передачи предыдущего кадра нужен даже при спаде 0 мс.
-        data[i].level = std::max(data[i].level, (uint8_t)lroundf(bars[m][i]));
-      }
-    }
+    const int m = audio.view == 2;
+    const float db = m ? currentMusic.energy[i] : currentMusic.peak[i];
+    const float h = gate.pass(m,i,db) ? constrain(db+audio.gain+48, 0.f, 47.f) : 0.f;
+    const uint8_t raw = lroundf(h * (255.f/47));
+    bars[i] = fmaxf(raw, bars[i]-drop);
+    data[i].isNewPeak |= raw > previous[i]+25;
+    previous[i] = raw;
+    data[i].attack = std::max(data[i].attack, raw);
+    // Сохраняем максимум за время передачи предыдущего кадра ленты.
+    data[i].level = std::max(data[i].level, (uint8_t)lroundf(bars[i]));
   }
 }
 } // namespace Analyzer

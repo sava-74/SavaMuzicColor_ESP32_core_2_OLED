@@ -7,6 +7,7 @@
 ######################################################################
 */
 
+#include "SavaGFX_OLED.h"
 #include "SavaOLED_ESP32.h"                                // библиотека дисплея OLED
 #include "Fonts/SF_Font_P8.h"                              // шрифт 8px
 #include "Fonts/SF_Font_x2_P16.h"                          // шрифт 16px
@@ -19,6 +20,7 @@
 #include <EEPROM.h>                                        // библиотека памяти
 #include <SavaLED_ESP32.h>                                 // библиотека управления светодиодной лентой
 SavaOLED_ESP32 oled(128, 64);                              // объявляем дисплей
+SavaGFX_OLED gfx(&oled); // Восемь столбиков с пиковыми отметками.
 #define LED_PIN                 14                         // WS2912 пин
 #define NUM_BANDS               8                          // количество каналов
 
@@ -159,7 +161,7 @@ struct Screen {
   bool menu, idle, learning, enabled, calibrated;
   int progress, gain, rate, view;
   uint32_t revision;
-  uint8_t height[2][8];
+  uint8_t levels[NUM_BANDS];
 };
 static QueueHandle_t screens;
 static Screen screen;
@@ -177,21 +179,12 @@ void effect_DanceParty();                                   // эффект Та
 void spawnStars(BandData* band_data);                       // спавн звезд для эффекта Звезды
 void effect_Stars();                                        // эффект Звезды
 
-// Сравнение P/E оставлено для настройки. В одиночном режиме показываем
-// восемь широких столбиков с тем же масштабом, что и у ленты.
+// Библиотека принимает восемь уровней 0…255. Пиковые отметки падают
+// со скоростью 10, как в исходном скетче до перехода на DMA.
 void Vizual_OLED() {
-  for (int i = 0; i < 8; ++i) {
-    for (int m = 0; m < 2; ++m) {
-      if (screen.view && screen.view != m+1) continue;
-      const int h = screen.height[m][i];
-      if (h) oled.rect(16*i+(screen.view ? 1 : 7*m), 63-h, screen.view ? 14 : 6, h, ADD_UP, FILL);
-    }
-    oled.rect(16*i, 63, 13, 1, ADD_UP, FILL);
-  }
+  gfx.equalizer8(screen.levels, true, 10);
 }
-//*****************************************************************************************
-// --- Функция отрисовки меню на OLED дисплее (2 режима) ---
-//*****************************************************************************************
+
 void Menu_OLED() {                                          // Экран меню      
 
     const Settings &currentSettings = screen.settings;
@@ -245,7 +238,7 @@ void Menu_OLED() {                                          // Экран мен
               oled.print(" дБ");
               break;
             case MENU_VIEW:
-              oled.print(screen.view == 0 ? "Пик+Энерг." : screen.view == 1 ? "Пик" : "Энергия");
+              oled.print(screen.view == 2 ? "Энергия" : "Пик");
               break;
             case MENU_RELEASE:
               oled.print(releaseMs[screen.rate]);
@@ -362,7 +355,7 @@ bool buttonsH(){
             currentSettings.backgroundColor = (currentSettings.backgroundColor+step+NUM_BG_OPTIONS)%NUM_BG_OPTIONS;
             break;
           case MENU_GAIN: audio.gain = constrain(audio.gain+3*step, -18, 18); break;
-          case MENU_VIEW: audio.view = (audio.view+step+3)%3; break;
+          case MENU_VIEW: audio.view = audio.view == 2 ? 1 : 2; break;
           case MENU_RELEASE: audio.rate = constrain(audio.rate+step, 0, 5); break;
           case MENU_GATE:
             // Выключение сохраняет профиль помещения. Первое включение запускает замер.
@@ -429,7 +422,11 @@ void loadSettings() {
                  saved.calibrated <= 1 && saved.enabled <= saved.calibrated;
     for (auto &row : saved.threshold)
       for (int v : row) if (v < -1200 || v > 200) valid = false;
-    if (valid) audio = saved;
+    if (valid) {
+      // В тестовом парном режиме (0) лента использовала пик.
+      if (saved.view == 0) saved.view = 1;
+      audio = saved;
+    }
   } else {
     // Ключ не совпал - EEPROM пуста или данные повреждены.
     // Загружаем настройки по умолчанию.
@@ -647,9 +644,10 @@ void loop() {
       saveSettings();
     }
   }
-  for (int m = 0; m < 2; ++m)
-    for (int i = 0; i < 8; ++i)
-      frame.height[m][i] = std::max(frame.height[m][i], (uint8_t)lroundf(Analyzer::bars[m][i]*63/255));
+  // За 40 мс сохраняем максимум каждого канала, чтобы короткий удар
+  // между обновлениями OLED не пропал при нулевом времени спада.
+  for (int i = 0; i < NUM_BANDS; ++i)
+    frame.levels[i] = std::max(frame.levels[i], band_data_copy[i].level);
   if (millis()-lastScreen >= 40) {
     lastScreen = millis();
     frame.settings = currentSettings;
@@ -666,7 +664,7 @@ void loop() {
     frame.view = audio.view;
     frame.revision = revision;
     xQueueOverwrite(screens, &frame);
-    memset(frame.height, 0, sizeof(frame.height));
+    memset(frame.levels, 0, sizeof(frame.levels));
   }
   if (Analyzer::learning) {
     if (strip.canShow()) { strip.clear(); strip.show(); }
