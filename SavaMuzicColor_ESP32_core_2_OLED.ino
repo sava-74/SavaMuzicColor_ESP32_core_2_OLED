@@ -717,8 +717,6 @@ void TaskFFTcode(void * pvParameters) {
     uint32_t temp_int_fft_buffer[SAMPLES]; // Временный буфер для преобразования типов (если нужно)
     static float gate_sred;
 
-    static float gate_arr[] = {0};
-
     // === ГЛАВНЫЙ ЦИКЛ ===
     for (;;) {
         if (samplesReadyFlag) {
