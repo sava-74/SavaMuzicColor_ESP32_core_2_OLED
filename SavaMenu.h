@@ -21,6 +21,7 @@ enum MenuItem {
 // После последнего пункта переходим к первому.
 constexpr int MENU_COUNT = MENU_RELEASE + 1;
 static uint8_t selectedBand;
+static bool firstBandFrame;
 MenuItem currentMenuItem = MENU_BRIGHTNESS;                   // Текущий пункт меню
 
 //****************************************************************************************
@@ -68,29 +69,35 @@ static void drawBandSettings() {
     "2000-3000", "3000-5000", "5000-8000", "8000-12000"
   };
   const bool gain = currentMenuItem == MENU_GAIN;
-  const int value = gain ? audio.gainDb[selectedBand] : audio.spanDb[selectedBand];
+  // Чем уже шкала в дБ, тем выше столбик при том же звуке.
+  const int value = gain ? audio.gainDb[selectedBand] : ((48 - audio.spanDb[selectedBand]) * 100 + 18) / 36;
   oled.font(SF_Font_P8);
   oled.cursor(0, 0, StrCenter);
   oled.print("Канал ");
   oled.print(selectedBand + 1);
   oled.print(value > 0 && gain ? " +" : " ");
   oled.print(value);
-  oled.print(" дБ");
+  oled.print(gain ? " дБ" : "%");
   oled.drawPrint();
   oled.cursor(0, 8, StrCenter);
   oled.print(frequencies[selectedBand]);
   oled.print(" Гц");
   oled.drawPrint();
 
-  // От линии 0 дБ отсчитываем усиление вверх, ослабление вниз.
-  if (gain) oled.hLine(0, 40, 128);
+  uint8_t setting[NUM_BANDS];
   for (int i = 0; i < NUM_BANDS; ++i) {
-    const int x = 16 * i;
-    const int h = gain ? audio.gainDb[i] : audio.spanDb[i] * 40 / 48;
-    const int base = gain ? 40 : 61;
-    if (h) oled.rect(x + 3, h > 0 ? base - h : base, 10, abs(h), REPLACE, FILL);
-    if (i == selectedBand) oled.rect(x, 18, 16, 46);
+    const int offset = gain ? audio.gainDb[i] + 18 : 48 - audio.spanDb[i];
+    setting[i] = (offset * 255 + 18) / 36;
   }
+  // При входе сразу выводим обе шкалы, затем опускаем их со скоростью основного экрана.
+  gfx.equalizer8Dual(setting, spectrum.levels, false, 1,
+                     firstBandFrame ? 0 : currentSettings.oledDecayMs, 19, 44);
+  firstBandFrame = false;
+  // Метку 0 дБ ставим только на левой половине пары.
+  if (gain) {
+    for (int i = 0; i < NUM_BANDS; ++i) oled.hLine(16 * i + 1, 38, 6);
+  }
+  oled.rect(16 * selectedBand, 17, 16, 47);
 }
 
 //****************************************************************************************
@@ -314,11 +321,10 @@ bool buttonsH(){
           auto &gain = audio.gainDb[selectedBand];
           gain = constrain(gain + step, -18, 18);
         } else {
-          // Между 45 и 48 дБ оставляем прежние 47 дБ для возврата к исходной шкале.
           auto &span = audio.spanDb[selectedBand];
-          if (span == 47) span = butPlus ? 48 : 45;
-          else if ((span == 45 && butPlus) || (span == 48 && butMinus)) span = 47;
-          else span = constrain(span + step, 12, 48);
+          // Со старых 47 дБ переходим к ближайшей ступени в сторону нажатия.
+          if (span == 47) span = butPlus ? 45 : 48;
+          else span = constrain(span - step, 12, 48);
         }
       }
     }
@@ -351,6 +357,7 @@ bool buttonsH(){
             break;
           case MENU_GAIN:
           case MENU_RANGE:
+            firstBandFrame = true;
             currentMenuMode = MENU_MODE_BANDS;
             break;
           case MENU_VIEW: audio.view = audio.view == 2 ? 1 : 2; break;
