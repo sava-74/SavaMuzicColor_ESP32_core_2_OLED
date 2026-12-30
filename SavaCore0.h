@@ -9,19 +9,6 @@ static bool measuring;
 static uint32_t revision;
 
 static bool dirty;
-// Для сравнения берём значения после загрузки или успешной записи.
-static Settings savedSettings;
-static AudioSettings savedAudio;
-static bool snapshotValid;
-
-//****************************************************************************************
-// --- Запоминаем настройки для сравнения при выходе из меню ---
-//****************************************************************************************
-static void rememberSettings() {
-  savedSettings = currentSettings;
-  savedAudio = audio;
-  snapshotValid = true;
-}
 
 //****************************************************************************************
 // --- Передача команды и настроек на ядро 1 ---
@@ -32,68 +19,7 @@ static void sendCommand(CommandType type) {
 }
 
 #include "SavaMenu.h"
-
-//****************************************************************************************
-// --- Запись настроек платы и звука в EEPROM ---
-//****************************************************************************************
-void saveSettings() {
-  // Ставим метку, по которой при включении проверяем наличие настроек.
-  currentSettings.magic_key = EEPROM_MAGIC_KEY;
-  // С адреса 0 пишем настройки платы, с 24 — параметры звука и пороги шума.
-  EEPROM.put(0, currentSettings);
-
-  EEPROM.put(24, audio);
-  dirty = !EEPROM.commit();
-  // После ошибки оставляем запрос на запись до следующего выхода из меню.
-  if (dirty) snapshotValid = false;
-  else rememberSettings();
-#if SAVA_SERIAL
-  if (dirty) Serial.println("EEPROM write failed");
-#endif
-}
-
-//****************************************************************************************
-// --- Чтение и проверка настроек при включении ---
-//****************************************************************************************
-void loadSettings() {
-  Settings storedSettings;
-  EEPROM.get(0, storedSettings);
-
-  if (storedSettings.magic_key == EEPROM_MAGIC_KEY) {
-    currentSettings = storedSettings;
-
-    // Проверяем диапазоны перед выводом меню и запуском ленты.
-
-    currentSettings.brightness = constrain(currentSettings.brightness, 50, 100);
-    if (currentSettings.currentEffect >= NUM_EFFECTS) currentSettings.currentEffect = 0;
-    if (currentSettings.backgroundColor >= NUM_BG_OPTIONS) currentSettings.backgroundColor = NUM_BG_OPTIONS - 1;
-    if (currentSettings.numLeds < 60 || currentSettings.numLeds > MAX_LEDS) currentSettings.numLeds = 60;
-
-    AudioSettings saved;
-    EEPROM.get(24, saved);
-    bool valid = saved.key == audio.key && saved.rate <= 5 && saved.view <= 2 &&
-                 saved.gain >= -18 && saved.gain <= 18 && saved.gain%3 == 0 &&
-                 saved.calibrated <= 1 && saved.enabled <= saved.calibrated;
-    for (auto &row : saved.threshold)
-      for (int v : row) if (v < -1200 || v > 200) valid = false;
-    if (valid) {
-      // Для старой настройки 0 выбираем режим «Пик».
-      if (saved.view == 0) saved.view = 1;
-      audio = saved;
-    }
-    // Запоминаем значения после проверки диапазонов.
-    rememberSettings();
-  } else {
-    // Если метки нет, записываем начальные настройки.
-
-    currentSettings.brightness = 100;
-    currentSettings.currentEffect = 0;
-    currentSettings.backgroundColor = NUM_BG_OPTIONS - 1;
-    currentSettings.numLeds = 60;
-
-    saveSettings();
-  }
-}
+#include "SavaEEPROM.h"
 
 //****************************************************************************************
 // --- Подготовка дисплея, кнопок и настроек при включении ---
