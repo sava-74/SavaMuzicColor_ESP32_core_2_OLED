@@ -146,7 +146,9 @@ static bool IRAM_ATTR onOverflow(adc_continuous_handle_t, const adc_continuous_e
 // Ошибка инициализации или управления драйвером останавливает тест.
 static void check(esp_err_t err, const char *where) {
   if (err == ESP_OK) return;
+#if SAVA_SERIAL
   Serial.printf("STOP %s: %s\n", where, esp_err_to_name(err));
+#endif
   vTaskSuspend(nullptr);
 }
 
@@ -252,7 +254,7 @@ static bool nextBlock() {
     Perf::stats.ovf += overflows;
     Perf::stats.lost += lostMarks;
     ++Perf::stats.restarts;
-#else
+#elif SAVA_SERIAL
     Serial.printf("DMA restart %s ovf=%lu lost=%lu\n", error ? error : "DMA",
                   (unsigned long)overflows, (unsigned long)lostMarks);
 #endif

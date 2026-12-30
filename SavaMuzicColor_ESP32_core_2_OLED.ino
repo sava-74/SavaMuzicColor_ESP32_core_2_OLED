@@ -7,7 +7,17 @@
 ######################################################################
 */
 
-// 1 — минутные замеры через монитор порта 115200, 0 — полностью убрать диагностику.
+// Главный переключатель порта для всего скетча. Для релиза ставим 0:
+// исключаем запуск Serial, служебные сообщения, приём команды B и все замеры.
+#ifndef SAVA_SERIAL
+#define SAVA_SERIAL 1
+#endif
+
+// При включённом порте 1 добавляет минутные отчёты, 0 оставляет обычные сообщения.
+#if !SAVA_SERIAL
+#undef SAVA_PERF
+#define SAVA_PERF 0
+#endif
 #ifndef SAVA_PERF
 #define SAVA_PERF 1
 #endif
@@ -430,7 +440,9 @@ void saveSettings() {
   // После ошибки оставляем запрос на запись до следующего выхода из меню.
   if (dirty) snapshotValid = false;
   else rememberSettings();
+#if SAVA_SERIAL
   if (dirty) Serial.println("EEPROM write failed");
+#endif
 }
 //*****************************************************************************************
 // --- Функции загрузки из EEPROM---
@@ -538,7 +550,9 @@ static void initInterface() {
   delay(500);
 
   if (digitalRead(BTN_OK_PIN) == LOW) {
+#if SAVA_SERIAL
     Serial.println("--- НАСТРОЙКА LED ---");
+#endif
 
     uint16_t tempNumLeds = currentSettings.numLeds;
     bool local_last_state_plus = false, local_last_state_minus = false;
@@ -581,7 +595,9 @@ static void initInterface() {
         EEPROM.put(offsetof(Settings, numLeds), tempNumLeds);
         EEPROM.put(offsetof(Settings, magic_key), EEPROM_MAGIC_KEY);
         EEPROM.commit();                                                  // Сохраняем настройки в EEPROM
+#if SAVA_SERIAL
         Serial.print("Новое кол-во пикселей: "); Serial.println(tempNumLeds);
+#endif
         oled.clear();
         oled.cursor(0, 0, StrCenter);                    // Позиция для текста
         oled.font(SF_Font_P8);
@@ -605,7 +621,9 @@ static void initInterface() {
     }
 
   }  
+#if SAVA_SERIAL
   Serial.println("Setup complete.");
+#endif
   oled.cursor(0, 54, StrCenter);
   oled.print("Загрузка завершена!");                             // Текст заставки
   oled.drawPrint();
@@ -636,7 +654,9 @@ static void initInterface() {
 // Опрос кнопок продолжается и при отсутствии новых порций звука.
 // Результат замера приходит отдельно, поэтому очередной кадр не затрёт пороги.
 static void taskCore0(void *) {
+#if SAVA_SERIAL
   Serial.printf("OLED / buttons / EEPROM: core %d\n", xPortGetCoreID());
+#endif
   initInterface();
   uint32_t lastDraw = 0;
   for (;;) {
@@ -690,6 +710,7 @@ static void taskCore0(void *) {
 // ============================================================================
 static_assert(ARDUINO_RUNNING_CORE == 1, "Arduino loop must run on core 1");
 void setup() {
+#if SAVA_SERIAL
 #if SAVA_PERF
   // Буфер вмещает весь отчёт. Отправка идёт из задачи интерфейса.
   Serial.setTxBufferSize(2048);
@@ -701,6 +722,7 @@ void setup() {
   Serial.println("PERF ON 60s / B = reset");
 #endif
   Serial.printf("DMA / FFT / LED: core %d\n", xPortGetCoreID());
+#endif
   commands = xQueueCreate(4, sizeof(Command));
   spectra = xQueueCreate(1, sizeof(Spectrum));
   calibration = xQueueCreate(1, sizeof(AudioSettings));
