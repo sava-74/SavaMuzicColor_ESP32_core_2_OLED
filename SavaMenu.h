@@ -93,10 +93,43 @@ static void drawBandSettings() {
 }
 
 //****************************************************************************************
+// --- Настройка времени спада по живому сигналу ---
+//****************************************************************************************
+static void drawOledDecay() {
+  const uint16_t ms = currentSettings.oledDecayMs;
+  oled.font(SF_Font_P8);
+  oled.cursor(0, 0, StrCenter);
+  oled.print("Спад ");
+  if (ms) {
+    oled.print(ms);
+    oled.print(" мс");
+  } else oled.print("Выкл.");
+  oled.drawPrint();
+
+  // Под подпись и шкалу оставляем по 8 пикселей. Обе половины полосы ведём по одному уровню.
+  gfx.equalizer8Dual(spectrum.levels, spectrum.levels, false, 10, ms, 8, 48);
+
+  // Для сохранённых 960 мс ставим указатель между 800 и 1000 мс.
+  constexpr int last = sizeof(oledTimes) / sizeof(oledTimes[0]) - 1;
+  int index = 0;
+  while (index < last && oledTimes[index] < ms) ++index;
+  const int position = 2 * index - (oledTimes[index] > ms);
+  oled.cursor(0, 56, StrLeft);
+  oled.print("-");
+  oled.drawPrint();
+  gfx.progressBar_H(8, 56, 111, 7, (50 * position + last / 2) / last);
+  oled.cursor(120, 56, StrLeft);
+  oled.print("+");
+  oled.drawPrint();
+}
+
+//****************************************************************************************
 // --- Вывод эффекта и настроек на OLED ---
 //****************************************************************************************
 void Menu_OLED() {
     if (currentMenuMode == MENU_MODE_BANDS) return drawBandSettings();
+    if (currentMenuMode == MENU_MODE_SETTINGS && currentMenuItem == MENU_RELEASE)
+      return drawOledDecay();
 
     static uint32_t shownRevision;
     bool anyButtonReset = shownRevision != revision;
@@ -126,7 +159,7 @@ void Menu_OLED() {
             case MENU_RANGE:   oled.print("Диапазон"); break;
             case MENU_GAIN:    oled.print("Усиление"); break;
             case MENU_VIEW:    oled.print("Сигнал"); break;
-            case MENU_RELEASE: oled.print("Спад"); break;
+            case MENU_RELEASE: break;
             case MENU_GATE:    oled.print("Шумопорог"); break;
             case MENU_LEARN:   oled.print("Замер шума"); break;
             case MENU_BACKGROUND:   oled.print("Фон");        break;
@@ -148,12 +181,7 @@ void Menu_OLED() {
             case MENU_VIEW:
               oled.print(audio.view == 2 ? "Энергия" : "Пик");
               break;
-            case MENU_RELEASE:
-              if (currentSettings.oledDecayMs) {
-                oled.print(currentSettings.oledDecayMs);
-                oled.print(" мс");
-              } else oled.print("Выкл.");
-              break;
+            case MENU_RELEASE: break;
             case MENU_GATE:
               oled.print(audio.enabled ? "Вкл." : audio.calibrated ? "Выкл." : "Нет замера");
               break;
