@@ -176,6 +176,22 @@ static void setupCore0() {
   sendCommand(START_AUDIO);
 }
 
+#if SAVA_SERIAL
+//****************************************************************************************
+// --- Сравнение фона и порогов пика и энергии после замера ---
+//****************************************************************************************
+static void printNoiseLevels() {
+  Serial.println("Шум, дБFS: канал | фон пик/энергия | запас, дБ | порог пик/энергия | разница Э-П, дБ");
+  for (int i = 0; i < NUM_BANDS; ++i) {
+    const int peak = audio.openingLimit(0, i);
+    const int energy = audio.openingLimit(1, i);
+    Serial.printf("%d | %.1f / %.1f | +%u | %.1f / %.1f | %+.1f\n",
+                  i + 1, audio.threshold[0][i] / 10.0, audio.threshold[1][i] / 10.0,
+                  unsigned(audio.correctionDb[i]), peak / 10.0, energy / 10.0, (energy - peak) / 10.0);
+  }
+}
+#endif
+
 //****************************************************************************************
 // --- Задача ядра 0. Опрос кнопок, обновление OLED и сохранение настроек ---
 //****************************************************************************************
@@ -188,6 +204,9 @@ static inline __attribute__((always_inline)) void loopCore0(uint32_t &lastDraw) 
   xQueueReceive(spectra, &spectrum, 0);
   if (measuring && xQueueReceive(calibration, &audio, 0) == pdTRUE) {
     measuring = false;
+#if SAVA_SERIAL
+    printNoiseLevels();
+#endif
     // Пока показываем пороги, ядро 1 уже обрабатывает музыку.
     resultStart = millis();
     showResult = true;
