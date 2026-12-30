@@ -63,10 +63,20 @@ void loadSettings() {
     if (valid) {
       // Для старой настройки 0 выбираем режим «Пик».
       if (saved.view == 0) saved.view = 1;
+      // В старой записи байты 88…95 свободны, а в порогах уже учтены 3 дБ.
+      // Вычитаем их при чтении, чтобы повторно не прибавлять к измеренному фону.
+      bool fixedMargin = true;
+      for (auto v : saved.correctionDb) fixedMargin &= v == 0xFF;
+      if (fixedMargin && saved.calibrated)
+        for (auto &row : saved.threshold)
+          for (auto &v : row) v = std::max(-1200, v - 30);
+
       // Если записи восьми полос ещё нет, повторяем прежнее усиление на каждой.
       // Сохраняем исходную шкалу 47 дБ, чтобы после обновления яркость не прыгнула.
       const bool oldFormat = saved.bandsKey != audio.bandsKey;
       for (int i = 0; i < NUM_BANDS; ++i) {
+        const int margin = saved.correctionDb[i];
+        if (margin > 24 || margin % 3) saved.correctionDb[i] = audio.correctionDb[i];
         const int gain = saved.gainDb[i], span = saved.spanDb[i];
         if (oldFormat || gain < -18 || gain > 18 || gain % 3)
           saved.gainDb[i] = saved.legacyGain;

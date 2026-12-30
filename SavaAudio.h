@@ -16,11 +16,19 @@ struct AudioSettings {
   uint8_t rate = 4;           // Сохранённый индекс спада ленты (0…5). Меню OLED его не меняет.
   uint8_t enabled = 0;
   uint8_t calibrated = 0;
-  int16_t threshold[2][8] = {}; // Десятые доли дБFS.
+  int16_t threshold[2][8] = {}; // Фон до прибавки запаса, десятые доли дБFS.
   // Первые 44 байта сохраняем на прежних местах. Новые поля идут после порогов.
   uint32_t bandsKey = 0x53423801;
   int8_t gainDb[8] = {-12, -12, -9, -6, 0, 3, 9, 12};  // Усиление каждой полосы, −18…+18 дБ.
   uint8_t spanDb[8] = {30, 30, 30, 30, 30, 30, 30, 30}; // 50 % на шкале диапазона.
+  uint8_t correctionDb[8] = {3, 3, 3, 3, 3, 3, 3, 3}; // Запас 0…24 дБ с шагом 3 дБ.
+
+  //****************************************************************************************
+  // --- Порог открытия в десятых долях дБFS ---
+  //****************************************************************************************
+  int openingLimit(int mode, int band) const {
+    return threshold[mode][band] + 10 * correctionDb[band];
+  }
 };
 static_assert(offsetof(AudioSettings, bandsKey) == 44);
 constexpr int releaseMs[] = {0, 80, 160, 320, 640, 960};
@@ -95,7 +103,6 @@ static void measureMusic(const float *spectrum) {
 struct MusicGate {
   static constexpr int count = 150;
   int16_t noise[2][8][count];
-  int16_t threshold[2][8];
   bool opened[2][8];
   bool enabled = false;
   int collected = 0;
@@ -113,8 +120,8 @@ struct MusicGate {
       for (int b = 0; b < 8; ++b) {
         auto values = noise[m][b];
         std::sort(values, values+count);
-        // 143-е из 150 значений — 95-й процентиль. Запас на открытие 3 дБ.
-        threshold[m][b] = values[142]+30;
+        // 143-е из 150 значений — 95-й процентиль. Запас учитываем при открытии полосы.
+        audio.threshold[m][b] = values[142];
       }
     }
   }
@@ -125,7 +132,7 @@ struct MusicGate {
   bool pass(int m, int b, float db) {
     if (!enabled) return true;
     // Закрываем на 3 дБ ниже порога открытия, чтобы не было дрожания.
-    const int limit = threshold[m][b] - (opened[m][b] ? 30 : 0);
+    const int limit = audio.openingLimit(m, b) - (opened[m][b] ? 30 : 0);
     opened[m][b] = lroundf(db*10) >= limit;
     return opened[m][b];
   }
@@ -185,7 +192,6 @@ static void check(esp_err_t err, const char *where) {
 //****************************************************************************************
 static void initAudio() {
   gate.enabled = audio.enabled;
-  memcpy(gate.threshold, audio.threshold, sizeof(gate.threshold));
   ready = xQueueCreate(DEPTH, sizeof(uint32_t));
   check(ready ? ESP_OK : ESP_ERR_NO_MEM, "queue");
   check(dsps_fft2r_init_fc32(nullptr, N), "FFT init");
@@ -331,7 +337,6 @@ static bool learnBlock() {
   musicSteps = 0;
   gate.learn(heldMusic);
   if (gate.collected < MusicGate::count) return false;
-  memcpy(audio.threshold, gate.threshold, sizeof(audio.threshold));
   audio.enabled = audio.calibrated = 1;
   gate.enabled = true;
   learning = false;

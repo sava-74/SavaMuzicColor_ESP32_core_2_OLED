@@ -16,7 +16,7 @@ MenuMode currentMenuMode = MENU_MODE_EFFECT;                  // Текущий 
 //****************************************************************************************
 enum MenuItem {
   MENU_BRIGHTNESS, MENU_BACKGROUND, MENU_BACKGROUND_BRIGHTNESS, MENU_VIEW,
-  MENU_GATE, MENU_LEARN, MENU_GAIN, MENU_RANGE, MENU_RELEASE
+  MENU_GATE, MENU_LEARN, MENU_CORRECTION, MENU_GAIN, MENU_RANGE, MENU_RELEASE
 };
 // После последнего пункта переходим к первому.
 constexpr int MENU_COUNT = MENU_RELEASE + 1;
@@ -61,7 +61,14 @@ void Vizual_OLED() {
 }
 
 //****************************************************************************************
-// --- Усиление и диапазон восьми полос ---
+// --- Шкала фона и порогов от −120 до 0 дБFS ---
+//****************************************************************************************
+static uint8_t noiseHeight(int db10) {
+  return ((constrain(db10, -1200, 0) + 1200) * 255 + 600) / 1200;
+}
+
+//****************************************************************************************
+// --- Коррекция шума, усиление и диапазон восьми полос ---
 //****************************************************************************************
 static void drawBandSettings() {
   static const char *const frequencies[] = {
@@ -69,28 +76,37 @@ static void drawBandSettings() {
     "2000-3000", "3000-5000", "5000-8000", "8000-12000"
   };
   const bool gain = currentMenuItem == MENU_GAIN;
+  const bool correction = currentMenuItem == MENU_CORRECTION;
+  const bool range = currentMenuItem == MENU_RANGE;
   // Чем уже шкала в дБ, тем выше столбик при том же звуке.
-  const int value = gain ? audio.gainDb[selectedBand] : ((48 - audio.spanDb[selectedBand]) * 100 + 18) / 36;
+  const int value = correction ? audio.correctionDb[selectedBand] :
+                    gain ? audio.gainDb[selectedBand] : ((48 - audio.spanDb[selectedBand]) * 100 + 18) / 36;
   oled.font(SF_Font_P8);
   oled.cursor(0, 0, StrCenter);
   oled.print("Канал ");
   oled.print(selectedBand + 1);
-  oled.print(value > 0 && gain ? " +" : " ");
+  oled.print(value > 0 && !range ? " +" : " ");
   oled.print(value);
-  oled.print(gain ? " дБ" : "%");
+  oled.print(range ? "%" : " дБ");
   oled.drawPrint();
   oled.cursor(0, 8, StrCenter);
   oled.print(frequencies[selectedBand]);
   oled.print(" Гц");
   oled.drawPrint();
 
-  uint8_t setting[NUM_BANDS];
+  uint8_t setting[NUM_BANDS], input[NUM_BANDS];
+  const int mode = audio.view == 2;
   for (int i = 0; i < NUM_BANDS; ++i) {
+    if (correction) {
+      setting[i] = noiseHeight(audio.openingLimit(mode, i));
+      input[i] = noiseHeight(spectrum.noise[mode][i]);
+      continue;
+    }
     const int offset = gain ? audio.gainDb[i] + 18 : 48 - audio.spanDb[i];
     setting[i] = (offset * 255 + 18) / 36;
   }
   // При входе сразу выводим обе шкалы, затем опускаем их со скоростью основного экрана.
-  gfx.equalizer8Dual(setting, spectrum.levels, false, 1,
+  gfx.equalizer8Dual(setting, correction ? input : spectrum.levels, false, 1,
                      firstBandFrame ? 0 : currentSettings.oledDecayMs, 19, 44);
   firstBandFrame = false;
   // Метку 0 дБ ставим только на левой половине пары.
@@ -137,14 +153,12 @@ static void drawOledDecay() {
 static void drawNoise(bool live) {
   constexpr int total = Analyzer::MusicGate::count;
   const int count = spectrum.progress;
-  const auto &source = live ? spectrum.noise : audio.threshold;
   uint8_t bars[2][NUM_BANDS] = {};
   // Для обеих половин используем шкалу от −120 до 0 дБFS. Слева пик, справа энергия.
   if (!live || count) {
     for (int m = 0; m < 2; ++m)
       for (int i = 0; i < NUM_BANDS; ++i) {
-        const int db = constrain(source[m][i], -1200, 0);
-        bars[m][i] = ((db + 1200) * 255 + 600) / 1200;
+        bars[m][i] = noiseHeight(live ? spectrum.noise[m][i] : audio.openingLimit(m, i));
       }
   }
   oled.font(SF_Font_P8);
@@ -193,13 +207,14 @@ void Menu_OLED() {
 
     // Настройки
     else if (currentMenuMode == MENU_MODE_SETTINGS) {
-        const bool scrollTitle = currentMenuItem == MENU_BACKGROUND_BRIGHTNESS;
+        const bool scrollTitle = currentMenuItem == MENU_BACKGROUND_BRIGHTNESS || currentMenuItem == MENU_CORRECTION;
         oled.cursor(0, 8, scrollTitle ? StrScroll : StrCenter);
         if (scrollTitle) oled.scroll(true, anyButtonReset);
 
         switch (currentMenuItem) {
             case MENU_BRIGHTNESS:   oled.print("Яркость");    break;
 
+            case MENU_CORRECTION: oled.print("Коррекция шума"); break;
             case MENU_RANGE:   oled.print("Диапазон"); break;
             case MENU_GAIN:    oled.print("Усиление"); break;
             case MENU_VIEW:    oled.print("Сигнал"); break;
@@ -221,6 +236,12 @@ void Menu_OLED() {
                 oled.print("%");
                 break;
 
+            case MENU_CORRECTION:
+              if (!audio.calibrated) {
+                oled.print("Нет замера");
+                break;
+              }
+              [[fallthrough]];
             case MENU_LEARN:
             case MENU_GAIN:
             case MENU_RANGE:
@@ -317,7 +338,10 @@ bool buttonsH(){
       else if (butOkShort) selectedBand = (selectedBand + 1) % NUM_BANDS;
       else if (butPlus != butMinus) {
         const int step = butPlus ? 3 : -3;
-        if (currentMenuItem == MENU_GAIN) {
+        if (currentMenuItem == MENU_CORRECTION) {
+          auto &margin = audio.correctionDb[selectedBand];
+          margin = constrain(margin + step, 0, 24);
+        } else if (currentMenuItem == MENU_GAIN) {
           auto &gain = audio.gainDb[selectedBand];
           gain = constrain(gain + step, -18, 18);
         } else {
@@ -355,6 +379,9 @@ bool buttonsH(){
           case MENU_BACKGROUND:
             currentSettings.backgroundColor = (currentSettings.backgroundColor+step+NUM_BG_OPTIONS)%NUM_BG_OPTIONS;
             break;
+          case MENU_CORRECTION:
+            if (!audio.calibrated) break;
+            [[fallthrough]];
           case MENU_GAIN:
           case MENU_RANGE:
             firstBandFrame = true;
