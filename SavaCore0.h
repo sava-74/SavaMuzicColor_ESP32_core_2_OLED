@@ -210,7 +210,7 @@ static inline __attribute__((always_inline)) void loopCore0(uint32_t &lastDraw) 
     // Пока показываем пороги, ядро 1 уже обрабатывает музыку.
     resultStart = millis();
     showResult = true;
-    currentMenuItem = MENU_GATE;
+    currentMenuMode = MENU_MODE_LIST;
     dirty = true;
   }
   const bool pressed = !measuring && !showResult && buttonsH();

@@ -4,25 +4,32 @@
 // --- Выбор эффекта и режим настройки ---
 //****************************************************************************************
 enum MenuMode {
-  MENU_MODE_EFFECT,                                           // Режим выбора эффекта (по умолчанию)
-  MENU_MODE_BANDS,
-  MENU_MODE_THRESHOLDS,
-  MENU_MODE_SETTINGS                                          // Режим настроек (вход по длинному OK)
+  MENU_MODE_EFFECT, MENU_MODE_LIST, MENU_MODE_SETTINGS, MENU_MODE_BANDS, MENU_MODE_THRESHOLDS
 };
-MenuMode currentMenuMode = MENU_MODE_EFFECT;                  // Текущий режим меню
+static MenuMode currentMenuMode = MENU_MODE_EFFECT;
 
 //****************************************************************************************
-// --- Пункты меню настроек ---
+// --- Действия и порядок пунктов в карусели ---
 //****************************************************************************************
-enum MenuItem {
-  MENU_BRIGHTNESS, MENU_BACKGROUND, MENU_BACKGROUND_BRIGHTNESS, MENU_VIEW,
+enum MenuItem : uint16_t {
+  MENU_BRIGHTNESS = 1, MENU_BACKGROUND, MENU_BACKGROUND_BRIGHTNESS, MENU_VIEW,
   MENU_GATE, MENU_LEARN, MENU_CORRECTION, MENU_GAIN, MENU_RANGE, MENU_RELEASE
 };
-// После последнего пункта переходим к первому.
-constexpr int MENU_COUNT = MENU_RELEASE + 1;
+static constexpr SavaMenu::Item settingsItems[] = {
+  {"Яркость", MENU_BRIGHTNESS},
+  {"Фон", MENU_BACKGROUND},
+  {"Яркость фона", MENU_BACKGROUND_BRIGHTNESS},
+  {"Сигнал", MENU_VIEW},
+  {"Шумопорог", MENU_GATE},
+  {"Замер шума", MENU_LEARN},
+  {"Коррекция шума", MENU_CORRECTION},
+  {"Усиление", MENU_GAIN},
+  {"Диапазон", MENU_RANGE},
+  {"Спад", MENU_RELEASE}
+};
+static SavaMenu settingsMenu(oled, settingsItems, SF_Font_x2_P16);
 static uint8_t selectedBand;
 static bool firstBandFrame;
-MenuItem currentMenuItem = MENU_BRIGHTNESS;                   // Текущий пункт меню
 
 //****************************************************************************************
 // --- Время полного спада столбиков OLED в миллисекундах ---
@@ -64,6 +71,7 @@ void Vizual_OLED() {
 // --- Коррекция шума, усиление и диапазон восьми полос ---
 //****************************************************************************************
 static void drawBandSettings() {
+  const auto currentMenuItem = settingsMenu.id();
   static const char *const frequencies[] = {
     "до 250", "250-500", "500-1000", "1000-2000",
     "2000-3000", "3000-5000", "5000-8000", "8000-12000"
@@ -175,6 +183,11 @@ static void drawNoise(bool live) {
 // --- Вывод эффекта и настроек на OLED ---
 //****************************************************************************************
 void Menu_OLED() {
+    static MenuMode previousMode = MENU_MODE_EFFECT;
+    const bool entering = previousMode != currentMenuMode;
+    previousMode = currentMenuMode;
+    if (currentMenuMode == MENU_MODE_LIST) return settingsMenu.draw(entering);
+    const auto currentMenuItem = settingsMenu.id();
     if (currentMenuMode == MENU_MODE_THRESHOLDS) return drawNoise(false);
     if (currentMenuMode == MENU_MODE_BANDS) return drawBandSettings();
     if (currentMenuMode == MENU_MODE_SETTINGS && currentMenuItem == MENU_RELEASE)
@@ -202,23 +215,8 @@ void Menu_OLED() {
     else if (currentMenuMode == MENU_MODE_SETTINGS) {
         const bool scrollTitle = currentMenuItem == MENU_BACKGROUND_BRIGHTNESS || currentMenuItem == MENU_CORRECTION;
         oled.cursor(0, 8, scrollTitle ? StrScroll : StrCenter);
-        if (scrollTitle) oled.scroll(true, anyButtonReset);
-
-        switch (currentMenuItem) {
-            case MENU_BRIGHTNESS:   oled.print("Яркость");    break;
-
-            case MENU_CORRECTION: oled.print("Коррекция шума"); break;
-            case MENU_RANGE:   oled.print("Диапазон"); break;
-            case MENU_GAIN:    oled.print("Усиление"); break;
-            case MENU_VIEW:    oled.print("Сигнал"); break;
-            case MENU_RELEASE: break;
-            case MENU_GATE:    oled.print("Шумопорог"); break;
-            case MENU_LEARN:   oled.print("Замер шума"); break;
-            case MENU_BACKGROUND_BRIGHTNESS:
-              oled.print("Яркость фона");
-              break;
-            case MENU_BACKGROUND:   oled.print("Фон");        break;
-        }
+        if (scrollTitle) oled.scroll(true, entering);
+        oled.print(settingsMenu.title());
         oled.drawPrint();
 
         oled.cursor(0, 40, StrCenter);
@@ -230,14 +228,9 @@ void Menu_OLED() {
                 break;
 
             case MENU_CORRECTION:
-              if (!audio.calibrated) {
-                oled.print("Нет замера");
-                break;
-              }
-              [[fallthrough]];
+              oled.print("Нет замера");
+              break;
             case MENU_LEARN:
-            case MENU_GAIN:
-            case MENU_RANGE:
               oled.print("- Нажми +");
               break;
             case MENU_VIEW:
@@ -277,6 +270,24 @@ void IDLE_OLED(){
 }
 
 //****************************************************************************************
+// --- Навигация по списку и вход в выбранную настройку ---
+//****************************************************************************************
+static void openMenuItem() {
+  if (settingsMenu.hasSubmenu()) {
+    settingsMenu.enter();
+    return;
+  }
+  const auto item = settingsMenu.id();
+  if (item == MENU_GAIN || item == MENU_RANGE || (item == MENU_CORRECTION && audio.calibrated)) {
+    selectedBand = 0;
+    firstBandFrame = true;
+    currentMenuMode = MENU_MODE_BANDS;
+  } else {
+    currentMenuMode = MENU_MODE_SETTINGS;
+  }
+}
+
+//****************************************************************************************
 // --- Обработка кнопок и выбор пункта меню ---
 //****************************************************************************************
 bool buttonsH(){
@@ -292,132 +303,122 @@ bool buttonsH(){
 
   bool anyButton = butMinus || butPlus || butOkShort || butOkLong;  // Любая кнопка нажата
 
-  if (anyButton) ++revision;
+  if (!anyButton) return false;
+  ++revision;
 
-  if (anyButton) {
-    // На границе диапазона продлеваем показ меню.
-    // Если значение осталось прежним, команду на ядро 1 не отправляем.
-    const Settings before = currentSettings;
-    const AudioSettings soundBefore = audio;
-
-    // Выбор эффекта
-    if (currentMenuMode == MENU_MODE_EFFECT) {
-
-      // Сразу включаем следующий эффект.
-      if (butPlus) {
-        currentSettings.currentEffect = (currentSettings.currentEffect + 1) % NUM_EFFECTS;
+  // В корне длинным OK закрываем меню через тот же обработчик, что и по таймеру.
+  if (currentMenuMode == MENU_MODE_LIST) {
+    if (butOkLong) {
+      if (!settingsMenu.back()) {
+        menuTimeoutTimer.Reset();
+        return false;
       }
-
-      // Переходим к предыдущему эффекту.
-      if (butMinus) {
-        if (currentSettings.currentEffect > 0) currentSettings.currentEffect--;
-        else currentSettings.currentEffect = NUM_EFFECTS - 1;
-      }
-
-      // Коротким нажатием OK вызываем меню без смены эффекта.
-
-      if (butOkLong) {
-        currentMenuMode = MENU_MODE_SETTINGS;
-        currentMenuItem = MENU_BRIGHTNESS; // Начинаем с яркости
-      }
+    } else if (butOkShort) openMenuItem();
+    else if (butPlus != butMinus) {
+      if (butPlus) settingsMenu.next();
+      else settingsMenu.previous();
     }
+    return true;
+  }
+  if (butOkLong) {
+    if (currentMenuMode == MENU_MODE_EFFECT) settingsMenu.home();
+    currentMenuMode = MENU_MODE_LIST;
+    return true;
+  }
+  if (currentMenuMode == MENU_MODE_THRESHOLDS) {
+    currentMenuMode = MENU_MODE_SETTINGS;
+    return true;
+  }
 
-    // Из просмотра любой кнопкой возвращаемся к приглашению, замер не запускаем.
-    else if (currentMenuMode == MENU_MODE_THRESHOLDS) {
-      currentMenuMode = MENU_MODE_SETTINGS;
+  const auto currentMenuItem = settingsMenu.id();
+  const Settings before = currentSettings;
+  const AudioSettings soundBefore = audio;
+  if (currentMenuMode == MENU_MODE_EFFECT) {
+    if (butPlus != butMinus) {
+      const int step = butPlus ? 1 : -1;
+      currentSettings.currentEffect = (currentSettings.currentEffect + step + NUM_EFFECTS) % NUM_EFFECTS;
     }
-    else if (currentMenuMode == MENU_MODE_BANDS) {
-      if (butOkLong) currentMenuMode = MENU_MODE_SETTINGS;
-      else if (butOkShort) selectedBand = (selectedBand + 1) % NUM_BANDS;
-      else if (butPlus != butMinus) {
-        const int step = butPlus ? 3 : -3;
-        if (currentMenuItem == MENU_CORRECTION) {
-          auto &margin = audio.correctionDb[selectedBand];
-          margin = constrain(margin + step, 0, 24);
-        } else if (currentMenuItem == MENU_GAIN) {
-          auto &gain = audio.gainDb[selectedBand];
-          gain = constrain(gain + step, -18, 18);
-        } else {
-          auto &span = audio.spanDb[selectedBand];
-          // Со старых 47 дБ переходим к ближайшей ступени в сторону нажатия.
-          if (span == 47) span = butPlus ? 45 : 48;
-          else span = constrain(span - step, 12, 48);
-        }
+  }
+  else if (currentMenuMode == MENU_MODE_BANDS) {
+    if (butOkShort) selectedBand = (selectedBand + 1) % NUM_BANDS;
+    else if (butPlus != butMinus) {
+      const int step = butPlus ? 3 : -3;
+      if (currentMenuItem == MENU_CORRECTION) {
+        auto &margin = audio.correctionDb[selectedBand];
+        margin = constrain(margin + step, 0, 24);
+      } else if (currentMenuItem == MENU_GAIN) {
+        auto &gain = audio.gainDb[selectedBand];
+        gain = constrain(gain + step, -18, 18);
+      } else {
+        auto &span = audio.spanDb[selectedBand];
+        // Со старых 47 дБ переходим к ближайшей ступени в сторону нажатия.
+        if (span == 47) span = butPlus ? 45 : 48;
+        else span = constrain(span - step, 12, 48);
       }
-    }
-
-    // Настройки
-    else if (currentMenuMode == MENU_MODE_SETTINGS) {
-
-      // OK короткое → следующий пункт настроек
-      if (butOkShort) {
-
-        currentMenuItem = (MenuItem)((currentMenuItem + 1) % MENU_COUNT);
-      }
-      // Кнопками «+» и «−» меняем выбранный параметр.
-      if (butPlus != butMinus) {
-        const int step = butPlus ? 1 : -1;
-        switch (currentMenuItem) {
-          case MENU_BRIGHTNESS:
-            currentSettings.brightness = constrain(currentSettings.brightness+5*step, 50, 100);
-            break;
-          case MENU_BACKGROUND_BRIGHTNESS: {
-            // Между 15 и 20 % оставляем точную исходную яркость.
-            auto &percent = currentSettings.backgroundPercent;
-            if (percent == 16) percent = butPlus ? 20 : 15;
-            else if ((percent == 15 && butPlus) || (percent == 20 && butMinus)) percent = 16;
-            else percent = constrain(percent + 5 * step, 0, 100);
-            break;
-          }
-          case MENU_BACKGROUND:
-            currentSettings.backgroundColor = (currentSettings.backgroundColor+step+NUM_BG_OPTIONS)%NUM_BG_OPTIONS;
-            break;
-          case MENU_CORRECTION:
-            if (!audio.calibrated) break;
-            [[fallthrough]];
-          case MENU_GAIN:
-          case MENU_RANGE:
-            selectedBand = 0;
-            firstBandFrame = true;
-            currentMenuMode = MENU_MODE_BANDS;
-            break;
-          case MENU_VIEW: audio.view = audio.view == 2 ? 1 : 2; break;
-          case MENU_RELEASE: stepOledDecay(step); break;
-          case MENU_GATE:
-            // При выключении сохраняем пороги. Если замера ещё нет, запускаем калибровку.
-            if (butMinus || audio.calibrated) {
-              audio.enabled = butPlus;
-              break;
-            }
-            [[fallthrough]];
-          case MENU_LEARN:
-            if (butMinus && audio.calibrated) {
-              currentMenuMode = MENU_MODE_THRESHOLDS;
-            } else if (butPlus) {
-              measuring = true;
-              spectrum.progress = 0;
-            }
-            break;
-        }
-      }
-    }
-
-    const bool changed = currentSettings.currentEffect != before.currentEffect ||
-                         currentSettings.brightness != before.brightness ||
-                         currentSettings.backgroundColor != before.backgroundColor ||
-                         currentSettings.backgroundPercent != before.backgroundPercent ||
-                         !(audio == soundBefore);
-    // Повторный замер запускаем и без изменения настроек.
-    // Новые пороги сохраняем после получения результата с ядра 1.
-    // Спад дисплея обрабатываем на ядре 0. Для него команда на ядро 1 не нужна.
-    if (before.oledDecayMs != currentSettings.oledDecayMs) dirty = true;
-    if (measuring) {
-      sendCommand(LEARN_NOISE);
-    } else if (changed) {
-      dirty = true;
-      sendCommand(APPLY_SETTINGS);
     }
   }
 
-  return anyButton;  // Возвращаем флаг нажатия любой кнопки
+  // Настройки
+  else if (currentMenuMode == MENU_MODE_SETTINGS) {
+
+    // Кнопками «+» и «−» меняем выбранный параметр.
+    if (butPlus != butMinus) {
+      const int step = butPlus ? 1 : -1;
+      switch (currentMenuItem) {
+        case MENU_BRIGHTNESS:
+          currentSettings.brightness = constrain(currentSettings.brightness+5*step, 50, 100);
+          break;
+        case MENU_BACKGROUND_BRIGHTNESS: {
+          // Между 15 и 20 % оставляем точную исходную яркость.
+          auto &percent = currentSettings.backgroundPercent;
+          if (percent == 16) percent = butPlus ? 20 : 15;
+          else if ((percent == 15 && butPlus) || (percent == 20 && butMinus)) percent = 16;
+          else percent = constrain(percent + 5 * step, 0, 100);
+          break;
+        }
+        case MENU_BACKGROUND:
+          currentSettings.backgroundColor = (currentSettings.backgroundColor+step+NUM_BG_OPTIONS)%NUM_BG_OPTIONS;
+          break;
+        case MENU_CORRECTION:
+        case MENU_GAIN:
+        case MENU_RANGE:
+          break;
+        case MENU_VIEW: audio.view = audio.view == 2 ? 1 : 2; break;
+        case MENU_RELEASE: stepOledDecay(step); break;
+        case MENU_GATE:
+          // При выключении сохраняем пороги. Если замера ещё нет, запускаем калибровку.
+          if (butMinus || audio.calibrated) {
+            audio.enabled = butPlus;
+            break;
+          }
+          [[fallthrough]];
+        case MENU_LEARN:
+          if (butMinus && audio.calibrated) {
+            currentMenuMode = MENU_MODE_THRESHOLDS;
+          } else if (butPlus) {
+            measuring = true;
+            spectrum.progress = 0;
+          }
+          break;
+      }
+    }
+  }
+
+  const bool changed = currentSettings.currentEffect != before.currentEffect ||
+                       currentSettings.brightness != before.brightness ||
+                       currentSettings.backgroundColor != before.backgroundColor ||
+                       currentSettings.backgroundPercent != before.backgroundPercent ||
+                       !(audio == soundBefore);
+  // Повторный замер запускаем и без изменения настроек.
+  // Новые пороги сохраняем после получения результата с ядра 1.
+  // Спад дисплея обрабатываем на ядре 0. Для него команда на ядро 1 не нужна.
+  if (before.oledDecayMs != currentSettings.oledDecayMs) dirty = true;
+  if (measuring) {
+    sendCommand(LEARN_NOISE);
+  } else if (changed) {
+    dirty = true;
+    sendCommand(APPLY_SETTINGS);
+  }
+
+  return true;
 }
