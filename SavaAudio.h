@@ -69,6 +69,7 @@ struct MusicFrame {
 
 static MusicFrame currentMusic, heldMusic;
 static int musicSteps;
+static bool learning;
 
 //****************************************************************************************
 // --- Расчёт пика и энергии полосы в дБFS ---
@@ -78,19 +79,30 @@ static int musicSteps;
 // После окна Ханна тон в центре бина даёт суммарную мощность
 // 1 + 0,25 + 0,25 = 1,5, если все три бина попали в полосу.
 // Делим сумму на 1,5, чтобы для такого тона пик и энергия совпадали.
-static void measureMusic() {
+template<bool peak, bool energy>
+static void measureBands() {
   int k = 1;
   for (int b = 0; b < 8; ++b) {
     float maxPower = 0, sumPower = 0;
     for (; k <= musicLast[b]; ++k) {
       const float re = fft[2*k], im = fft[2*k+1];
       const float power = re*re + im*im;
-      maxPower = fmaxf(maxPower, power);
-      sumPower += power;
+      if constexpr (peak) maxPower = fmaxf(maxPower, power);
+      if constexpr (energy) sumPower += power;
     }
-    currentMusic.peak[b] = 10*log10f(fmaxf(maxPower * powerScale, 1e-12f));
-    currentMusic.energy[b] = 10*log10f(fmaxf(sumPower * powerScale / 1.5f, 1e-12f));
+    if constexpr (peak) currentMusic.peak[b] = 10*log10f(fmaxf(maxPower * powerScale, 1e-12f));
+    if constexpr (energy) currentMusic.energy[b] = 10*log10f(fmaxf(sumPower * powerScale / 1.5f, 1e-12f));
   }
+}
+
+//****************************************************************************************
+// --- Выбор расчёта перед обходом бинов FFT ---
+//****************************************************************************************
+static void measureMusic() {
+  // При замере шума за один проход собираем оба набора порогов.
+  if (learning) measureBands<true, true>();
+  else if (audio.view == 2) measureBands<false, true>();
+  else measureBands<true, false>();
 }
 
 //****************************************************************************************
@@ -137,7 +149,6 @@ struct MusicGate {
 };
 
 static MusicGate gate;
-static bool learning;
 static uint8_t previous[8];
 // На первом кадре после смены настроек запоминаем уровни изменённых полос.
 // Со следующего кадра снова проверяем прирост уровня.
