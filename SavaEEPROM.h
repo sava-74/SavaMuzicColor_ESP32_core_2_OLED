@@ -56,13 +56,24 @@ void loadSettings() {
     AudioSettings saved;
     EEPROM.get(24, saved);
     bool valid = saved.key == audio.key && saved.rate <= 5 && saved.view <= 2 &&
-                 saved.gain >= -18 && saved.gain <= 18 && saved.gain%3 == 0 &&
+                 saved.legacyGain >= -18 && saved.legacyGain <= 18 && saved.legacyGain%3 == 0 &&
                  saved.calibrated <= 1 && saved.enabled <= saved.calibrated;
     for (auto &row : saved.threshold)
       for (int v : row) if (v < -1200 || v > 200) valid = false;
     if (valid) {
       // Для старой настройки 0 выбираем режим «Пик».
       if (saved.view == 0) saved.view = 1;
+      // Если записи восьми полос ещё нет, повторяем прежнее усиление на каждой.
+      // Сохраняем исходную шкалу 47 дБ, чтобы после обновления яркость не прыгнула.
+      const bool oldFormat = saved.bandsKey != audio.bandsKey;
+      for (int i = 0; i < NUM_BANDS; ++i) {
+        const int gain = saved.gainDb[i], span = saved.spanDb[i];
+        if (oldFormat || gain < -18 || gain > 18 || gain % 3)
+          saved.gainDb[i] = saved.legacyGain;
+        if (oldFormat || span < 12 || span > 48 || (span != 47 && span % 3))
+          saved.spanDb[i] = 47;
+      }
+      saved.bandsKey = audio.bandsKey;
       audio = saved;
     }
     // Старый индекс оставляем ленте. В первый раз берём тот же спад для OLED.

@@ -5,6 +5,7 @@
 //****************************************************************************************
 enum MenuMode {
   MENU_MODE_EFFECT,                                           // Режим выбора эффекта (по умолчанию)
+  MENU_MODE_BANDS,
   MENU_MODE_SETTINGS                                          // Режим настроек (вход по длинному OK)
 };
 MenuMode currentMenuMode = MENU_MODE_EFFECT;                  // Текущий режим меню
@@ -13,13 +14,12 @@ MenuMode currentMenuMode = MENU_MODE_EFFECT;                  // Текущий 
 // --- Пункты меню настроек ---
 //****************************************************************************************
 enum MenuItem {
-  MENU_BRIGHTNESS,                                            // Яркость
-  MENU_GAIN,                                           // Усиление
-  MENU_BACKGROUND,                                            // Фон
-  MENU_VIEW, MENU_RELEASE, MENU_GATE, MENU_LEARN
+  MENU_BRIGHTNESS, MENU_BACKGROUND, MENU_VIEW,
+  MENU_GAIN, MENU_RANGE, MENU_GATE, MENU_LEARN, MENU_RELEASE
 };
 // После последнего пункта переходим к первому.
-constexpr int MENU_COUNT = MENU_LEARN + 1;
+constexpr int MENU_COUNT = MENU_RELEASE + 1;
+static uint8_t selectedBand;
 MenuItem currentMenuItem = MENU_BRIGHTNESS;                   // Текущий пункт меню
 
 //****************************************************************************************
@@ -59,9 +59,44 @@ void Vizual_OLED() {
 }
 
 //****************************************************************************************
+// --- Усиление и диапазон восьми полос ---
+//****************************************************************************************
+static void drawBandSettings() {
+  static const char *const frequencies[] = {
+    "до 250", "250-500", "500-1000", "1000-2000",
+    "2000-3000", "3000-5000", "5000-8000", "8000-12000"
+  };
+  const bool gain = currentMenuItem == MENU_GAIN;
+  const int value = gain ? audio.gainDb[selectedBand] : audio.spanDb[selectedBand];
+  oled.font(SF_Font_P8);
+  oled.cursor(0, 0, StrCenter);
+  oled.print("Канал ");
+  oled.print(selectedBand + 1);
+  oled.print(value > 0 && gain ? " +" : " ");
+  oled.print(value);
+  oled.print(" дБ");
+  oled.drawPrint();
+  oled.cursor(0, 8, StrCenter);
+  oled.print(frequencies[selectedBand]);
+  oled.print(" Гц");
+  oled.drawPrint();
+
+  // От линии 0 дБ отсчитываем усиление вверх, ослабление вниз.
+  if (gain) oled.hLine(0, 40, 128);
+  for (int i = 0; i < NUM_BANDS; ++i) {
+    const int x = 16 * i;
+    const int h = gain ? audio.gainDb[i] : audio.spanDb[i] * 40 / 48;
+    const int base = gain ? 40 : 61;
+    if (h) oled.rect(x + 3, h > 0 ? base - h : base, 10, abs(h), REPLACE, FILL);
+    if (i == selectedBand) oled.rect(x, 18, 16, 46);
+  }
+}
+
+//****************************************************************************************
 // --- Вывод эффекта и настроек на OLED ---
 //****************************************************************************************
 void Menu_OLED() {
+    if (currentMenuMode == MENU_MODE_BANDS) return drawBandSettings();
 
     static uint32_t shownRevision;
     bool anyButtonReset = shownRevision != revision;
@@ -88,6 +123,7 @@ void Menu_OLED() {
         switch (currentMenuItem) {
             case MENU_BRIGHTNESS:   oled.print("Яркость");    break;
 
+            case MENU_RANGE:   oled.print("Диапазон"); break;
             case MENU_GAIN:    oled.print("Усиление"); break;
             case MENU_VIEW:    oled.print("Сигнал"); break;
             case MENU_RELEASE: oled.print("Спад"); break;
@@ -106,9 +142,8 @@ void Menu_OLED() {
                 break;
 
             case MENU_GAIN:
-              if (audio.gain > 0) oled.print("+");
-              oled.print(audio.gain);
-              oled.print(" дБ");
+            case MENU_RANGE:
+              oled.print("- Нажми +");
               break;
             case MENU_VIEW:
               oled.print(audio.view == 2 ? "Энергия" : "Пик");
@@ -194,6 +229,24 @@ bool buttonsH(){
       }
     }
 
+    else if (currentMenuMode == MENU_MODE_BANDS) {
+      if (butOkLong) currentMenuMode = MENU_MODE_SETTINGS;
+      else if (butOkShort) selectedBand = (selectedBand + 1) % NUM_BANDS;
+      else if (butPlus != butMinus) {
+        const int step = butPlus ? 3 : -3;
+        if (currentMenuItem == MENU_GAIN) {
+          auto &gain = audio.gainDb[selectedBand];
+          gain = constrain(gain + step, -18, 18);
+        } else {
+          // Между 45 и 48 дБ оставляем прежние 47 дБ для возврата к исходной шкале.
+          auto &span = audio.spanDb[selectedBand];
+          if (span == 47) span = butPlus ? 48 : 45;
+          else if ((span == 45 && butPlus) || (span == 48 && butMinus)) span = 47;
+          else span = constrain(span + step, 12, 48);
+        }
+      }
+    }
+
     // Настройки
     else if (currentMenuMode == MENU_MODE_SETTINGS) {
 
@@ -212,7 +265,10 @@ bool buttonsH(){
           case MENU_BACKGROUND:
             currentSettings.backgroundColor = (currentSettings.backgroundColor+step+NUM_BG_OPTIONS)%NUM_BG_OPTIONS;
             break;
-          case MENU_GAIN: audio.gain = constrain(audio.gain+3*step, -18, 18); break;
+          case MENU_GAIN:
+          case MENU_RANGE:
+            currentMenuMode = MENU_MODE_BANDS;
+            break;
           case MENU_VIEW: audio.view = audio.view == 2 ? 1 : 2; break;
           case MENU_RELEASE: stepOledDecay(step); break;
           case MENU_GATE:
@@ -236,8 +292,7 @@ bool buttonsH(){
     const bool changed = currentSettings.currentEffect != before.currentEffect ||
                          currentSettings.brightness != before.brightness ||
                          currentSettings.backgroundColor != before.backgroundColor ||
-                         audio.gain != soundBefore.gain || audio.view != soundBefore.view ||
-                         audio.enabled != soundBefore.enabled;
+                         !(audio == soundBefore);
     // Повторный замер запускаем и без изменения настроек.
     // Новые пороги сохраняем после получения результата с ядра 1.
     // Спад дисплея обрабатываем на ядре 0. Для него команда на ядро 1 не нужна.

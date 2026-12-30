@@ -11,13 +11,18 @@ struct AudioSettings {
   // Сравнение по полям включает оба набора порогов всех восьми полос.
   bool operator==(const AudioSettings&) const = default;
   uint32_t key = 0x53415631;
-  int8_t gain = 0;            // Усиление от −18 до +18 дБ с шагом 3 дБ после шумопорога
+  int8_t legacyGain = 0;      // Прежнее общее усиление для чтения старой EEPROM
   uint8_t view = 1;           // 1 — пик, 2 — энергия для обоих выходов.
   uint8_t rate = 4;           // Сохранённый индекс спада ленты (0…5). Меню OLED его не меняет.
   uint8_t enabled = 0;
   uint8_t calibrated = 0;
   int16_t threshold[2][8] = {}; // Десятые доли дБFS.
+  // Первые 44 байта сохраняем на прежних местах. Новые поля идут после порогов.
+  uint32_t bandsKey = 0x53423801;
+  int8_t gainDb[8] = {};  // Усиление каждой полосы, −18…+18 дБ.
+  uint8_t spanDb[8] = {47,47,47,47,47,47,47,47}; // Ширина прежней шкалы до настройки.
 };
+static_assert(offsetof(AudioSettings, bandsKey) == 44);
 constexpr int releaseMs[] = {0, 80, 160, 320, 640, 960};
 
 //****************************************************************************************
@@ -129,9 +134,9 @@ struct MusicGate {
 static MusicGate gate;
 static bool learning;
 static uint8_t previous[8];
-// На первом кадре после смены настроек запоминаем уровни всех полос.
+// На первом кадре после смены настроек запоминаем уровни изменённых полос.
 // Со следующего кадра снова проверяем прирост уровня.
-static bool rebase;
+static uint8_t rebase;  // По одному биту на полосу, от младшего к старшему.
 
 //****************************************************************************************
 // --- Смена режима измерения или включение и отключение фильтра ---
@@ -141,7 +146,7 @@ static void restartScale() {
   // Для открытия используем полный порог, для закрытия — на 3 дБ ниже.
   auto &opened = gate.opened[audio.view == 2];
   memset(opened, 0, sizeof(opened));
-  rebase = true;
+  rebase = 0xFF;
 }
 
 //****************************************************************************************
@@ -332,7 +337,7 @@ static bool learnBlock() {
   learning = false;
   resetLevels();
   // Первый уровень после калибровки запоминаем без срабатывания по пику.
-  rebase = true;
+  rebase = 0xFF;
   return true;
 }
 
@@ -343,12 +348,15 @@ static void update(uint8_t *levels, bool *peaks) {
   const int m = audio.view == 2;
   for (int i = 0; i < 8; ++i) {
     const float db = m ? currentMusic.energy[i] : currentMusic.peak[i];
-    const float h = gate.pass(m,i,db) ? constrain(db+audio.gain+48, 0.f, 47.f) : 0.f;
-    levels[i] = lroundf(h * (255.f/47));
+    // Сравниваем с фоном в дБFS до усиления. При 0 дБ отсчёт начинаем с −48 дБFS.
+    // Высоту до 255 растягиваем на диапазон выбранной полосы.
+    const float span = audio.spanDb[i];
+    const float h = gate.pass(m,i,db) ? constrain(db+audio.gainDb[i]+48, 0.f, span) : 0.f;
+    levels[i] = lroundf(h * (255.f/span));
     // После изменения шкалы запоминаем первый уровень без срабатывания по удару.
-    peaks[i] = !rebase && levels[i] > previous[i]+25;
+    peaks[i] = !(rebase & (1u << i)) && levels[i] > previous[i]+25;
     previous[i] = levels[i];
   }
-  rebase = false;
+  rebase = 0;
 }
 } // namespace Analyzer

@@ -127,7 +127,16 @@ static void handleCommand(const Command &cmd) {
   }
   // Сравниваем параметры звука до замены настроек.
   // При смене эффекта, яркости, фона или скорости спада сохраняем уровни.
-  const int gainDelta = cmd.sound.gain - Analyzer::audio.gain;
+  // Новый масштаб меняет только свою полосу. Остальные атаки и максимумы сохраняем.
+  for (int i = 0; i < NUM_BANDS; ++i) {
+    if (cmd.sound.gainDb[i] == Analyzer::audio.gainDb[i] &&
+        cmd.sound.spanDb[i] == Analyzer::audio.spanDb[i]) continue;
+    Analyzer::rebase |= 1u << i;
+    for (auto *env : envelopes) {
+      env->level[i] = 0;
+      env->maximum[i] = 0;
+    }
+  }
   const bool viewChanged = Analyzer::audio.view != cmd.sound.view;
   const bool gateChanged = Analyzer::audio.enabled != cmd.sound.enabled;
   Analyzer::audio = cmd.sound;
@@ -154,15 +163,6 @@ static void handleCommand(const Command &cmd) {
   // Первый перепад за удар не принимаем.
   else if (viewChanged || gateChanged)
     Analyzer::restartScale();
-  else if (gainDelta) {
-    // При снижении усиления корректируем затухающие уровни пропорционально шкале.
-    for (auto *env : envelopes) {
-      memset(env->maximum, 0, sizeof(env->maximum));
-      if (gainDelta < 0)
-        for (float &v : env->level) v = fmaxf(0.f, v + gainDelta * (255.f / 47));
-    }
-    Analyzer::rebase = true;
-  }
 }
 
 //****************************************************************************************
@@ -190,8 +190,11 @@ static inline __attribute__((always_inline)) void loopCore1() {
   } else {
     // Перед первым расчётом с новыми настройками сбрасываем старые максимумы ленты и OLED.
     if (Analyzer::rebase) {
-      memset(band_data_copy, 0, sizeof(band_data_copy));
-      memset(frame.levels, 0, sizeof(frame.levels));
+      for (int i = 0; i < NUM_BANDS; ++i) {
+        if (!(Analyzer::rebase & (1u << i))) continue;
+        band_data_copy[i] = {};
+        frame.levels[i] = 0;
+      }
     }
     uint8_t raw[NUM_BANDS];
     bool peaks[NUM_BANDS];
