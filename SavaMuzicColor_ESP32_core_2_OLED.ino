@@ -104,7 +104,6 @@ const uint8_t backgr_colors_rgb[NUM_BG_OPTIONS][3] = {
 // --- Таймеры тишины и автоматической смены эффектов ---
 //****************************************************************************************
 SavaTime idleTimer;                                           // Выдержка перед включением комет
-SavaTime autoCycleTimer;                                      // Смена эффектов в режиме «Авто»
 
 //****************************************************************************************
 // --- Уровень и атака одной полосы для эффектов ленты ---
@@ -149,7 +148,10 @@ static_assert(sizeof(Settings) <= 24 && 24 + sizeof(AudioSettings) <= EEPROM_SIZ
 // --- ОБМЕН МЕЖДУ ЯДРАМИ. Команды, уровни полос и пороги шума ---
 //****************************************************************************************
 // Команды передаём по порядку, для OLED оставляем в очереди последний кадр.
-enum CommandType { INIT_DEVICE, PREVIEW_LENGTH, START_AUDIO, APPLY_SETTINGS, LEARN_NOISE, PAUSE_DMA };
+enum CommandType {
+  INIT_DEVICE, PREVIEW_LENGTH, START_AUDIO, APPLY_SETTINGS, LEARN_NOISE, PAUSE_DMA,
+  BEGIN_BACKGROUND, END_BACKGROUND
+};
 struct Command {
   CommandType type;
   Settings settings;

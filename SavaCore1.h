@@ -93,10 +93,30 @@ static void accumulateEffects(const uint8_t *raw, const bool *peaks, BandData *b
 }
 
 //****************************************************************************************
+// --- Предпросмотр фона и отсчёт времени в режиме «Авто» ---
+//****************************************************************************************
+static bool previewBackground;
+static uint32_t previewStarted;
+static uint32_t autoStarted;
+static bool autoRunning;
+static uint8_t autoEffect;
+
+//****************************************************************************************
 // --- Обработка команд с ядра 0 ---
 //****************************************************************************************
 // При настройке длины ленты АЦП ещё не запущен.
 static void handleCommand(const Command &cmd) {
+  if (cmd.type == BEGIN_BACKGROUND) {
+    previewStarted = millis();
+    previewBackground = true;
+    return;
+  }
+  if (cmd.type == END_BACKGROUND) {
+    // Сдвигаем начало интервала на время просмотра, сохраняем остаток до смены эффекта.
+    if (autoRunning) autoStarted += millis() - previewStarted;
+    previewBackground = false;
+    return;
+  }
   if (cmd.type == PAUSE_DMA) {
 #if SAVA_PERF
     // Считаем паузу от остановки DMA до первых готовых уровней после записи.
@@ -257,20 +277,20 @@ static inline __attribute__((always_inline)) void loopCore1() {
   // Суммируем восемь уровней (0…2040). При сумме выше 50 продлеваем работу эффекта.
   const int IDLE_LEVEL_THRESHOLD = 50;
   bool soundPresent = (totalLevelForIdleCheck > IDLE_LEVEL_THRESHOLD);
-  static uint8_t auto_effect_index = 0;
-  uint8_t effect_to_draw;
-
-  if (ledSettings.currentEffect == 5) { // 5 - это "Авто"
-    if (autoCycleTimer.Gen(TIMERAUTOCYCLE)) {
-        // Через 30 с переключаем эффект.
-        auto_effect_index = (auto_effect_index + 1) % 5; // Переключаем по кругу пять эффектов
+  uint8_t effect_to_draw = ledSettings.currentEffect;
+  if (effect_to_draw == 5) {
+    const uint32_t now = millis();
+    if (!autoRunning) {
+      autoRunning = true;
+      autoStarted = previewBackground ? previewStarted : now;
+      autoEffect = 0;
+    } else if (!previewBackground && now - autoStarted >= TIMERAUTOCYCLE) {
+      autoEffect = (autoEffect + 1) % 5;
+      autoStarted = now;
     }
-    effect_to_draw = auto_effect_index;
+    effect_to_draw = autoEffect;
   } else {
-    effect_to_draw = ledSettings.currentEffect;
-    // При следующем входе в «Авто» начинаем с первого эффекта.
-    autoCycleTimer.Reset();
-    auto_effect_index = 0;
+    autoRunning = false;
   }
 
   // У искр и звёзд своё движение и гашение. Для них достаточно атаки и признака пика.
@@ -281,8 +301,11 @@ static inline __attribute__((always_inline)) void loopCore1() {
     band_data_copy[i].level = selected ? selected->maximum[i] : band_data_copy[i].attack;
 
   // После 20 с тишины переходим на кометы.
-  if (idleTimer.TOF(IDLE_TIMEOUT, soundPresent)) {
-    FlagIDLE = false;
+  FlagIDLE = !idleTimer.TOF(IDLE_TIMEOUT, soundPresent);
+  if (previewBackground) {
+    // Показываем только фон. При выборе «Выкл.» в палитре уже стоит чёрный.
+    strip.fillColor(backgr_colors[ledSettings.backgroundColor], backgroundBrightness);
+  } else if (!FlagIDLE) {
     strip.fillColor(backgr_colors[ledSettings.backgroundColor], backgroundBrightness);
     switch(effect_to_draw){
         case 0:
@@ -304,12 +327,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
         break;
     }
 
-    strip.show();
-#if SAVA_PERF
-    Perf::sent(frameBegin, FlagIDLE, effect_to_draw);
-#endif
-  }else {
-    FlagIDLE = true;
+  } else {
     uint32_t comets_bg_color = strip.Color(
       ((uint16_t)backgr_colors_rgb[ledSettings.backgroundColor][0] * backgroundBrightness) >> 8, // R
       ((uint16_t)backgr_colors_rgb[ledSettings.backgroundColor][1] * backgroundBrightness) >> 8, // G
@@ -323,11 +341,12 @@ static inline __attribute__((always_inline)) void loopCore1() {
       comets_bg_color,          // цвет фона (из настроек)
       1500                      // интервал появления новых комет в мс
       );
-    strip.show();
-#if SAVA_PERF
-    Perf::sent(frameBegin, FlagIDLE, effect_to_draw);
-#endif
   }
+  strip.show();
+#if SAVA_PERF
+  // В отчёте отделяем кадры предпросмотра (бит 6) от эффектов и комет.
+  Perf::sent(frameBegin, FlagIDLE && !previewBackground, previewBackground ? 6 : effect_to_draw);
+#endif
 
   // После кадра сбрасываем только максимумы. Спад продолжаем со следующей порции.
   for (auto *env : envelopes) memset(env->maximum, 0, sizeof(env->maximum));

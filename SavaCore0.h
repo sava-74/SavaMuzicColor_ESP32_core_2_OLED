@@ -199,6 +199,14 @@ static inline __attribute__((always_inline)) void loopCore0(uint32_t &lastDraw) 
 #if SAVA_PERF
   Perf::service(menu);
 #endif
+  // При листании списка фон не показываем. По тайм-ауту снимаем заливку до записи EEPROM.
+  static bool previewActive;
+  const bool preview = menu && currentMenuMode == MENU_MODE_SETTINGS &&
+                       (settingsMenu.id() == MENU_BACKGROUND || settingsMenu.id() == MENU_BACKGROUND_BRIGHTNESS);
+  if (preview != previewActive) {
+    sendCommand(preview ? BEGIN_BACKGROUND : END_BACKGROUND);
+    previewActive = preview;
+  }
   if (menuExitTrigger.FT(menu)) {
     currentMenuMode = MENU_MODE_EFFECT;
     // Вернули исходные значения — пропускаем запись и паузу DMA.
