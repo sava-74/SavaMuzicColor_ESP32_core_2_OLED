@@ -22,7 +22,7 @@
 #define SAVA_PERF 0
 #endif
 #ifndef SAVA_PERF
-#define SAVA_PERF 1
+#define SAVA_PERF 0
 #endif
 
 //****************************************************************************************
