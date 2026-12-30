@@ -23,11 +23,39 @@ constexpr int MENU_COUNT = MENU_LEARN + 1;
 MenuItem currentMenuItem = MENU_BRIGHTNESS;                   // Текущий пункт меню
 
 //****************************************************************************************
+// --- Время полного спада столбиков OLED в миллисекундах ---
+//****************************************************************************************
+constexpr uint16_t oledTimes[] = {
+  0, 40, 80, 120, 160, 200, 250, 320, 400, 500, 640, 800, 1000, 1500, 2000
+};
+
+//****************************************************************************************
+// --- Переход к соседнему времени спада кнопками «−» и «+» ---
+//****************************************************************************************
+static void stepOledDecay(int step) {
+  // При первой загрузке можем получить старое значение 960 мс между 800 и 1000.
+  // Сохраняем его до нажатия кнопки. На концах таблицы останавливаемся.
+  auto &ms = currentSettings.oledDecayMs;
+  if (step > 0) {
+    for (auto next : oledTimes) {
+      if (next > ms) { ms = next; break; }
+    }
+  } else {
+    uint16_t previous = 0;
+    for (auto next : oledTimes) {
+      if (next >= ms) break;
+      previous = next;
+    }
+    ms = previous;
+  }
+}
+
+//****************************************************************************************
 // --- Вывод восьми полос на OLED ---
 //****************************************************************************************
 // Уровни 0…255, скорость падения пиков 10.
 void Vizual_OLED() {
-  gfx.equalizer8(spectrum.levels, true, 10);
+  gfx.equalizer8(spectrum.levels, true, 10, currentSettings.oledDecayMs);
 }
 
 //****************************************************************************************
@@ -86,8 +114,10 @@ void Menu_OLED() {
               oled.print(audio.view == 2 ? "Энергия" : "Пик");
               break;
             case MENU_RELEASE:
-              oled.print(releaseMs[audio.rate]);
-              oled.print(" мс");
+              if (currentSettings.oledDecayMs) {
+                oled.print(currentSettings.oledDecayMs);
+                oled.print(" мс");
+              } else oled.print("Выкл.");
               break;
             case MENU_GATE:
               oled.print(audio.enabled ? "Вкл." : audio.calibrated ? "Выкл." : "Нет замера");
@@ -184,7 +214,7 @@ bool buttonsH(){
             break;
           case MENU_GAIN: audio.gain = constrain(audio.gain+3*step, -18, 18); break;
           case MENU_VIEW: audio.view = audio.view == 2 ? 1 : 2; break;
-          case MENU_RELEASE: audio.rate = constrain(audio.rate+step, 0, 5); break;
+          case MENU_RELEASE: stepOledDecay(step); break;
           case MENU_GATE:
             // При выключении сохраняем пороги. Если замера ещё нет, запускаем калибровку.
             if (butMinus || audio.calibrated) {
@@ -207,9 +237,11 @@ bool buttonsH(){
                          currentSettings.brightness != before.brightness ||
                          currentSettings.backgroundColor != before.backgroundColor ||
                          audio.gain != soundBefore.gain || audio.view != soundBefore.view ||
-                         audio.rate != soundBefore.rate || audio.enabled != soundBefore.enabled;
+                         audio.enabled != soundBefore.enabled;
     // Повторный замер запускаем и без изменения настроек.
     // Новые пороги сохраняем после получения результата с ядра 1.
+    // Спад дисплея обрабатываем на ядре 0. Для него команда на ядро 1 не нужна.
+    if (before.oledDecayMs != currentSettings.oledDecayMs) dirty = true;
     if (measuring) {
       sendCommand(LEARN_NOISE);
     } else if (changed) {

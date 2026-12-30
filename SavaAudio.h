@@ -13,7 +13,7 @@ struct AudioSettings {
   uint32_t key = 0x53415631;
   int8_t gain = 0;            // Усиление от −18 до +18 дБ с шагом 3 дБ после шумопорога
   uint8_t view = 1;           // 1 — пик, 2 — энергия для обоих выходов.
-  uint8_t rate = 4;           // Номер времени спада в таблице releaseMs (0…5)
+  uint8_t rate = 4;           // Сохранённый индекс спада ленты (0…5). Меню OLED его не меняет.
   uint8_t enabled = 0;
   uint8_t calibrated = 0;
   int16_t threshold[2][8] = {}; // Десятые доли дБFS.
@@ -128,7 +128,6 @@ struct MusicGate {
 
 static MusicGate gate;
 static bool learning;
-static float bars[8];
 static uint8_t previous[8];
 // На первом кадре после смены настроек запоминаем уровни всех полос.
 // Со следующего кадра снова проверяем прирост уровня.
@@ -142,19 +141,6 @@ static void restartScale() {
   // Для открытия используем полный порог, для закрытия — на 3 дБ ниже.
   auto &opened = gate.opened[audio.view == 2];
   memset(opened, 0, sizeof(opened));
-  // Убираем остаток спада от предыдущего режима.
-  memset(bars, 0, sizeof(bars));
-  rebase = true;
-}
-
-//****************************************************************************************
-// --- Изменение усиления без ложной атаки ---
-//****************************************************************************************
-static void changeGain(int deltaDb) {
-  // На 47 дБ приходится 255 делений яркости. При уменьшении усиления
-  // снижаем и остаток спада. При увеличении поднимаем уровень только по сигналу.
-  if (deltaDb < 0)
-    for (float &bar : bars) bar = fmaxf(0.f, bar + deltaDb * (255.f / 47));
   rebase = true;
 }
 
@@ -320,7 +306,6 @@ static bool nextBlock() {
 // --- Сброс уровней, истории атак и состояния шумопорога ---
 //****************************************************************************************
 static void resetLevels() {
-  memset(bars, 0, sizeof(bars));
   memset(previous, 0, sizeof(previous));
   memset(gate.opened, 0, sizeof(gate.opened));
 }
@@ -352,24 +337,17 @@ static bool learnBlock() {
 }
 
 //****************************************************************************************
-// --- Расчёт яркости, спада и новых пиков по восьми полосам ---
+// --- Уровни восьми полос без спада и обнаружение новых пиков ---
 //****************************************************************************************
-// Для искр и стробоскопа берём уровень до спада.
-// Для столбиков OLED и яркости ленты учитываем спад.
-static void update(BandData *data) {
-  const int ms = releaseMs[audio.rate];
-  const float drop = ms ? 255.0f * 4 / ms : 255.0f;
+static void update(uint8_t *levels, bool *peaks) {
+  const int m = audio.view == 2;
   for (int i = 0; i < 8; ++i) {
-    const int m = audio.view == 2;
     const float db = m ? currentMusic.energy[i] : currentMusic.peak[i];
     const float h = gate.pass(m,i,db) ? constrain(db+audio.gain+48, 0.f, 47.f) : 0.f;
-    const uint8_t raw = lroundf(h * (255.f/47));
-    bars[i] = fmaxf(raw, bars[i]-drop);
-    if (!rebase) data[i].isNewPeak |= raw > previous[i]+25;
-    previous[i] = raw;
-    data[i].attack = std::max(data[i].attack, raw);
-    // Сохраняем максимум за время передачи предыдущего кадра ленты.
-    data[i].level = std::max(data[i].level, (uint8_t)lroundf(bars[i]));
+    levels[i] = lroundf(h * (255.f/47));
+    // После изменения шкалы запоминаем первый уровень без срабатывания по удару.
+    peaks[i] = !rebase && levels[i] > previous[i]+25;
+    previous[i] = levels[i];
   }
   rebase = false;
 }

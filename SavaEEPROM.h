@@ -65,6 +65,14 @@ void loadSettings() {
       if (saved.view == 0) saved.view = 1;
       audio = saved;
     }
+    // Старый индекс оставляем ленте. В первый раз берём тот же спад для OLED.
+    // При чтении новой записи проверяем метку и допустимые значения времени.
+    bool knownTime = currentSettings.oledDecayMs == 960;
+    for (auto ms : oledTimes) knownTime |= currentSettings.oledDecayMs == ms;
+    if (currentSettings.oledKey != Settings{}.oledKey || !knownTime) {
+      currentSettings.oledKey = Settings{}.oledKey;
+      currentSettings.oledDecayMs = releaseMs[audio.rate];
+    }
     // Запоминаем значения после проверки диапазонов.
     rememberSettings();
   } else {

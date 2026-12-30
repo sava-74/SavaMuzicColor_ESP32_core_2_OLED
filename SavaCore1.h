@@ -48,6 +48,46 @@ static bool blackFramePending;
 static bool activeAudio;
 
 //****************************************************************************************
+// --- Независимый спад цветомузыки, фона стробоскопа, VU-метра и контроля тишины ---
+//****************************************************************************************
+// Для каждой порции DMA обновляем все огибающие, в том числе в режиме «Авто».
+// При переключении эффект сразу получает свою историю за время звучания музыки.
+struct EffectDecay {
+  float level[NUM_BANDS];
+  uint8_t maximum[NUM_BANDS];
+  float drop;
+};
+static EffectDecay colorDecay, flashBackgroundDecay, vuDecay, idleDecay;
+static EffectDecay* const envelopes[] = {&colorDecay, &flashBackgroundDecay, &vuDecay, &idleDecay};
+
+//****************************************************************************************
+// --- Подготовка спада ленты при запуске и сброс при смене шкалы ---
+//****************************************************************************************
+static void resetEffects(int ms) {
+  // Пока сохраняем прежнее время спада каждого эффекта из настроек ленты.
+  // Один шаг соответствует 128 отсчётам при 32 кГц, то есть 4 мс звука.
+  for (auto *env : envelopes) {
+    *env = {};
+    env->drop = ms ? 255.0f * 4 / ms : 255.0f;
+  }
+}
+
+//****************************************************************************************
+// --- Накопление уровней до готовности RMT ---
+//****************************************************************************************
+static void accumulateEffects(const uint8_t *raw, const bool *peaks, BandData *bands) {
+  for (int i = 0; i < NUM_BANDS; ++i) {
+    // Короткий удар сохраняем до отправки кадра, даже если он занял одну порцию DMA.
+    bands[i].isNewPeak |= peaks[i];
+    bands[i].attack = std::max(bands[i].attack, raw[i]);
+    for (auto *env : envelopes) {
+      env->level[i] = fmaxf(raw[i], env->level[i] - env->drop);
+      env->maximum[i] = std::max(env->maximum[i], (uint8_t)lroundf(env->level[i]));
+    }
+  }
+}
+
+//****************************************************************************************
 // --- Обработка команд с ядра 0 ---
 //****************************************************************************************
 // При настройке длины ленты АЦП ещё не запущен.
@@ -106,14 +146,23 @@ static void handleCommand(const Command &cmd) {
     Analyzer::learning = true;
     Analyzer::gate.collected = Analyzer::musicSteps = 0;
   }
+  if (cmd.type != APPLY_SETTINGS || viewChanged || gateChanged)
+    resetEffects(releaseMs[cmd.sound.rate]);
   if (cmd.type != APPLY_SETTINGS)
     Analyzer::resetLevels();
   // При смене режима или шумопорога начинаем отсчёт с нового уровня.
   // Первый перепад за удар не принимаем.
   else if (viewChanged || gateChanged)
     Analyzer::restartScale();
-  else if (gainDelta)
-    Analyzer::changeGain(gainDelta);
+  else if (gainDelta) {
+    // При снижении усиления корректируем затухающие уровни пропорционально шкале.
+    for (auto *env : envelopes) {
+      memset(env->maximum, 0, sizeof(env->maximum));
+      if (gainDelta < 0)
+        for (float &v : env->level) v = fmaxf(0.f, v + gainDelta * (255.f / 47));
+    }
+    Analyzer::rebase = true;
+  }
 }
 
 //****************************************************************************************
@@ -144,15 +193,18 @@ static inline __attribute__((always_inline)) void loopCore1() {
       memset(band_data_copy, 0, sizeof(band_data_copy));
       memset(frame.levels, 0, sizeof(frame.levels));
     }
-    Analyzer::update(band_data_copy);
+    uint8_t raw[NUM_BANDS];
+    bool peaks[NUM_BANDS];
+    Analyzer::update(raw, peaks);
+    // Для дисплея выбираем максимумы за 40 мс прямо из FFT после шумопорога
+    // и усиления. Спад каждого столбика рассчитываем на ядре 0 в SavaGFX_OLED.
+    for (int i = 0; i < NUM_BANDS; ++i)
+      frame.levels[i] = std::max(frame.levels[i], raw[i]);
+    accumulateEffects(raw, peaks, band_data_copy);
   }
 #if SAVA_PERF
   Perf::levelsDone(calibrationBlock);
 #endif
-  // За 40 мс выбираем максимум каждой полосы, чтобы на OLED был виден
-  // короткий удар между обновлениями экрана.
-  for (int i = 0; i < NUM_BANDS; ++i)
-    frame.levels[i] = std::max(frame.levels[i], band_data_copy[i].level);
   if (millis()-lastScreen >= 40) {
     lastScreen = millis();
     frame.idle = FlagIDLE;
@@ -178,7 +230,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
 #endif
   int totalLevelForIdleCheck = 0;
   for (int i = 0; i < NUM_BANDS; i++) {
-    totalLevelForIdleCheck += band_data_copy[i].level;
+    totalLevelForIdleCheck += idleDecay.maximum[i];
   }
 
   // Суммируем восемь уровней (0…2040). При сумме выше 50 продлеваем работу эффекта.
@@ -199,6 +251,13 @@ static inline __attribute__((always_inline)) void loopCore1() {
     autoCycleTimer.Reset();
     auto_effect_index = 0;
   }
+
+  // У искр и звёзд своё движение и гашение. Для них достаточно атаки и признака пика.
+  const EffectDecay *selected = effect_to_draw == 0 ? &colorDecay :
+                                effect_to_draw == 1 ? &flashBackgroundDecay :
+                                effect_to_draw == 2 ? &vuDecay : nullptr;
+  for (int i = 0; i < NUM_BANDS; ++i)
+    band_data_copy[i].level = selected ? selected->maximum[i] : band_data_copy[i].attack;
 
   // После 20 с тишины переходим на кометы.
   if (idleTimer.TOF(IDLE_TIMEOUT, soundPresent)) {
@@ -249,6 +308,8 @@ static inline __attribute__((always_inline)) void loopCore1() {
 #endif
   }
 
+  // После кадра сбрасываем только максимумы. Спад продолжаем со следующей порции.
+  for (auto *env : envelopes) memset(env->maximum, 0, sizeof(env->maximum));
   for (auto &band : band_data_copy) {
     band.level = 0; // Следующий максимум начинаем с новой порции DMA.
     band.attack = 0;
