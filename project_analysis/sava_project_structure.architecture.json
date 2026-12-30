@@ -1,0 +1,222 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Структура светомузыки Sava · ESP32",
+    "output": "sava_project_structure.html",
+    "quality_profile": "showcase",
+    "viewBox": [1380, 560],
+    "views": [
+      {
+        "id": "audio-path",
+        "label": "Звук → лента",
+        "focus": ["microphone", "analyzer", "core1", "led"],
+        "note": "DMA и FFT формируют восемь полос, эффекты превращают их в кадр ленты."
+      },
+      {
+        "id": "ui-path",
+        "label": "Управление и индикация",
+        "focus": ["buttons", "core0", "oled", "eeprom", "commands", "spectra"],
+        "note": "Ядро 0 обслуживает интерфейс и обменивается данными с ядром 1 через FreeRTOS."
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "buttons",
+      "type": "external",
+      "label": "Кнопки − / OK / +",
+      "sublabel": "GPIO13 / GPIO15 / GPIO5",
+      "pos": [60, 100],
+      "size": [220, 82]
+    },
+    {
+      "id": "core0",
+      "type": "backend",
+      "label": "Ядро 0 · интерфейс",
+      "sublabel": "SavaCore0.h · SavaMenu.h · SavaEEPROM.h",
+      "tag": "FreeRTOS task UI",
+      "pos": [420, 100],
+      "size": [300, 92]
+    },
+    {
+      "id": "eeprom",
+      "type": "database",
+      "label": "EEPROM · 96 байт",
+      "sublabel": "Настройки платы и звука",
+      "pos": [840, 20],
+      "size": [220, 82]
+    },
+    {
+      "id": "oled",
+      "type": "external",
+      "label": "OLED 128×64",
+      "sublabel": "SavaOLED_ESP32 · SavaGFX_OLED",
+      "pos": [1160, 100],
+      "size": [210, 82]
+    },
+    {
+      "id": "commands",
+      "type": "messagebus",
+      "label": "Команды и пауза DMA",
+      "sublabel": "commands · paused",
+      "pos": [280, 270],
+      "size": [240, 82]
+    },
+    {
+      "id": "spectra",
+      "type": "messagebus",
+      "label": "Спектр и калибровка",
+      "sublabel": "spectra · calibration",
+      "pos": [850, 270],
+      "size": [240, 82]
+    },
+    {
+      "id": "microphone",
+      "type": "external",
+      "label": "Микрофонный вход",
+      "sublabel": "ADC1 канал 3 · GPIO39",
+      "pos": [60, 400],
+      "size": [220, 82]
+    },
+    {
+      "id": "analyzer",
+      "type": "backend",
+      "label": "Захват и анализ звука",
+      "sublabel": "SavaAudio.h · DMA 32 кГц · FFT 512",
+      "tag": "8 полос · 62,5 Гц…12 кГц",
+      "pos": [390, 390],
+      "size": [290, 102]
+    },
+    {
+      "id": "core1",
+      "type": "backend",
+      "label": "Ядро 1 · эффекты",
+      "sublabel": "SavaCore1.h · SavaEffects.h",
+      "tag": "5 эффектов + Авто + кометы",
+      "pos": [790, 390],
+      "size": [290, 102]
+    },
+    {
+      "id": "led",
+      "type": "external",
+      "label": "Два выхода LED-ленты",
+      "sublabel": "SavaLED_ESP32 · RMT · GPIO14",
+      "pos": [1160, 400],
+      "size": [210, 82]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Ядро 0 · кнопки, меню, OLED, EEPROM",
+      "wraps": ["core0"]
+    },
+    {
+      "kind": "region",
+      "label": "Ядро 1 · Arduino loop, звук и свет",
+      "wraps": ["analyzer", "core1"]
+    }
+  ],
+  "connections": [
+    {
+      "id": "buttons-ui",
+      "from": "buttons",
+      "to": "core0",
+      "label": "SavaButton · SavaTrig"
+    },
+    {
+      "id": "ui-storage",
+      "from": "core0",
+      "to": "eeprom",
+      "label": "настройки и пороги"
+    },
+    {
+      "id": "ui-display",
+      "from": "core0",
+      "to": "oled",
+      "label": "I²C 400 кГц · 40 мс"
+    },
+    {
+      "id": "ui-commands",
+      "from": "core0",
+      "to": "commands",
+      "label": "Command",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "commands-core1",
+      "from": "commands",
+      "to": "core1",
+      "label": "настройки и управление",
+      "variant": "dashed"
+    },
+    {
+      "id": "core1-spectra",
+      "from": "core1",
+      "to": "spectra",
+      "label": "Spectrum · AudioSettings",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "spectra-ui",
+      "from": "spectra",
+      "to": "core0",
+      "label": "последний кадр",
+      "variant": "dashed"
+    },
+    {
+      "id": "mic-analyzer",
+      "from": "microphone",
+      "to": "analyzer",
+      "label": "128 отсчётов · 4 мс",
+      "variant": "emphasis"
+    },
+    {
+      "id": "analyzer-effects",
+      "from": "analyzer",
+      "to": "core1",
+      "label": "BandData[8]",
+      "variant": "emphasis",
+      "labelDy": 75
+    },
+    {
+      "id": "effects-led",
+      "from": "core1",
+      "to": "led",
+      "label": "одинаковые данные",
+      "variant": "emphasis",
+      "labelDy": 75
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Точка входа",
+      "items": [
+        "SavaMuzicColor_ESP32_core_2_OLED.ino объявляет общие типы и очереди",
+        "setup() вызывает setupCore1(); loop() вызывает loopCore1()"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Обмен между ядрами",
+      "items": [
+        "commands — 4 команды; spectra и calibration — по одному последнему значению",
+        "Перед записью EEPROM ядро 0 останавливает DMA через PAUSE_DMA и paused"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Платформа",
+      "items": [
+        "Arduino-ESP32 4.0.0 · ESP32 Dev Module · ESP-DSP · ESP Timer",
+        "Шесть авторских библиотек Sava; шрифты поставляет SavaOLED_ESP32"
+      ]
+    }
+  ]
+}
