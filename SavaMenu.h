@@ -383,6 +383,7 @@ bool buttonsH(){
             [[fallthrough]];
           case MENU_GAIN:
           case MENU_RANGE:
+            selectedBand = 0;
             firstBandFrame = true;
             currentMenuMode = MENU_MODE_BANDS;
             break;
