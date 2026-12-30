@@ -84,6 +84,8 @@ struct BandData {                                             // Структу�
 };
 //*****************************************************************************************
 struct Settings {                                             // Структура для хранения настроек
+  // Сравниваем поля без байтов выравнивания. Расположение данных EEPROM не меняется.
+  bool operator==(const Settings&) const = default;
 
   uint8_t brightness, currentEffect, reservedSensitivity, backgroundColor;
   uint16_t numLeds;                                           // количество светодиодов (60-600)      
@@ -197,6 +199,17 @@ static AudioSettings audio; // Редактируется только в мен
 static bool measuring;
 static uint32_t revision;
 static bool dirty;
+// Снимок ядра 0 после загрузки или успешной записи. EEPROM.put() меняет
+// буфер в ОЗУ ещё до commit(), поэтому сам буфер не подтверждает сохранение.
+static Settings savedSettings;
+static AudioSettings savedAudio;
+static bool snapshotValid;
+
+static void rememberSettings() {
+  savedSettings = currentSettings;
+  savedAudio = audio;
+  snapshotValid = true;
+}
 void IDLE_OLED();                                           // отрисовка экрана IDLE на OLED
 bool buttonsH();                                            // обработка кнопок
 void saveSettings();                                        // сохранение настроек в EEPROM
@@ -414,6 +427,9 @@ void saveSettings() {
 
   EEPROM.put(24, audio);
   dirty = !EEPROM.commit();
+  // После ошибки оставляем запрос на запись до следующего выхода из меню.
+  if (dirty) snapshotValid = false;
+  else rememberSettings();
   if (dirty) Serial.println("EEPROM write failed");
 }
 //*****************************************************************************************
@@ -449,6 +465,8 @@ void loadSettings() {
       if (saved.view == 0) saved.view = 1;
       audio = saved;
     }
+    // За исходные принимаем рабочие значения после проверки диапазонов.
+    rememberSettings();
   } else {
     // Ключ не совпал - EEPROM пуста или данные повреждены.
     // Загружаем настройки по умолчанию.
@@ -635,6 +653,10 @@ static void taskCore0(void *) {
 #endif
     if (menuExitTrigger.FT(menu)) {
       currentMenuMode = MENU_MODE_EFFECT;
+      // Если вернули все параметры, включая пороги шума, к исходным значениям,
+      // не останавливаем DMA и не записываем повторно те же данные во Flash.
+      if (dirty && snapshotValid && currentSettings == savedSettings && audio == savedAudio)
+        dirty = false;
       if (dirty) {
         // Записываем флеш после подтверждения остановки DMA на ядре 1.
         sendCommand(PAUSE_DMA);
