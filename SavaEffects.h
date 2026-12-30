@@ -1,0 +1,250 @@
+#pragma once
+
+//****************************************************************************************
+// --- Искры для эффекта «Танцы плюс» ---
+//****************************************************************************************
+#define N_SPARKS 30                                           // Максимальное число искр на ленте
+
+struct Spark {
+  bool active;                                                // Активна ли искра?
+  float speed;                                                // Скорость искры, пикселей за кадр
+  int age;                                                    // Возраст в кадрах
+  uint32_t color;                                             // Цвет искры
+};
+
+Spark sparks[N_SPARKS];                                       // Состояние искр
+
+// Базовая скорость "искры" в пикселях за кадр, в зависимости от канала (частоты)
+const float base_speed_by_channel[NUM_BANDS] = {
+  0.08f,  // Канал 0 (бас) - медленные
+  0.10f,
+  0.12f,
+  0.16f,  // Канал 3 (середина)
+  0.18f,
+  0.20f,
+  0.22f,
+  0.24f   // Канал 7 (верх) - быстрые
+};
+
+//****************************************************************************************
+// --- Звёзды на ленте ---
+//****************************************************************************************
+#define MAX_STARS 40                                          // Максимальное число звёзд на ленте
+
+struct Star {
+  bool active;                                                // Активна ли звезда?
+  int position;                                               // Позиция на ленте
+  int brightness;                                             // Текущая яркость (0-255)
+  uint32_t color;                                             // Цвет звезды
+};
+
+Star starPool[MAX_STARS]; // Состояние звёзд
+
+//****************************************************************************************
+// --- Эффект «Цвето-Музыка» ---
+//****************************************************************************************
+// Используем уровень 0…255 напрямую. При умножении на 2,5 переполнялся байт яркости.
+void ColorMuzik(BandData* band_data) {
+  for (int i = 0; i < NUM_LEDS; ++i) {
+    int channel = i % NUM_BANDS;
+    uint8_t brightness = band_data[channel].level;
+    if (brightness > 30) strip.setPixelColor(i, channel_colors[channel], brightness);
+  }
+}
+
+//****************************************************************************************
+// --- Максимальный уровень восьми полос ---
+//****************************************************************************************
+// Для фона стробоскопа и шкалы VU берём уровень со спадом.
+static uint8_t maxBandLevel(const BandData* bands) {
+  uint8_t highest = 0;
+  for (int i = 0; i < NUM_BANDS; ++i) highest = std::max(highest, bands[i].level);
+  return highest;
+}
+
+//****************************************************************************************
+// --- Эффект «Стробоскоп» ---
+//****************************************************************************************
+void effect_Stroboscope(BandData* band_data) {
+
+    static float bass_history[15] = {0}; // Уровни баса за 15 кадров
+    static int history_index = 0;
+    const float BEAT_THRESHOLD = 2.0f; // Порог (в 2 раза громче среднего)
+
+    // Складываем уровни двух нижних полос до спада.
+    float current_bass_level = band_data[0].attack + band_data[1].attack;
+
+    // Считаем среднее за 15 предыдущих кадров.
+    float average_bass = 0;
+    for (int i = 0; i < 15; i++) {
+        average_bass += bass_history[i];
+    }
+    average_bass /= 15;
+
+    // Заменяем самое старое значение.
+    bass_history[history_index] = current_bass_level;
+    history_index = (history_index + 1) % 15;
+
+    // Вспышка при превышении среднего вдвое и сумме выше 100 из 510.
+    if ((current_bass_level > average_bass * BEAT_THRESHOLD) && (current_bass_level > 100)) {
+        strip.fill(WHITE);
+        return;
+    }
+    // Между вспышками меняем яркость фона по самой громкой полосе.
+    const uint8_t max_level = maxBandLevel(band_data);
+    strip.fillColor(backgr_colors[ledSettings.backgroundColor],constrain(max_level, BACKGROUND_BRIGHTNESS, 255));
+}
+
+//****************************************************************************************
+// --- Эффект «VU-метр». Две шкалы с градиентом ---
+//****************************************************************************************
+void effect_VuMeter_Gradient(BandData* band_data) {
+
+    const int NUM_REPEATS = 2;   // Сколько раз повторить VU-метр на ленте
+    const uint8_t max_level = maxBandLevel(band_data);
+
+    const int segmentLength = NUM_LEDS / NUM_REPEATS;
+    if (segmentLength == 0) return;
+    const int halfSegment = segmentLength / 2;
+
+    // Переводим уровень 0…255 в длину половины шкалы.
+    int displayLength = map(max_level, 0, 255, 0, halfSegment);
+
+    // Поверх фона рисуем заполненную часть шкалы.
+
+    for (int r = 0; r < NUM_REPEATS; r++) {
+        // Находим центр каждого участка ленты.
+        int segmentStart = r * segmentLength;
+        int centerPixel = segmentStart + halfSegment;
+
+        // Рисуем правую половину градиента
+        strip.rainbowStatic(
+            centerPixel,        // Начальный пиксель
+            displayLength,      // Текущая "видимая" длина
+            false,              // Направление: вперед
+            255,                // Яркость
+            170,                // Начальный тон (бирюзовый)
+            0                   // Конечный тон (красный)
+        );
+
+        // Рисуем левую половину градиента
+        strip.rainbowStatic(
+            centerPixel,    // Начальный пиксель
+            displayLength,      // Текущая "видимая" длина
+            true,               // Направление: назад
+            255,                // Яркость
+            170,                // Начальный тон (бирюзовый)
+            0                   // Конечный тон (красный)
+        );
+    }
+}
+
+//****************************************************************************************
+// --- Зажигаем искры при появлении пика ---
+//****************************************************************************************
+void spawnSparks(BandData* band_data) {
+
+  const uint8_t SPAWN_THRESHOLD = 15;
+
+  for (int i = 0; i < NUM_BANDS; i++) {
+    if (band_data[i].isNewPeak && band_data[i].attack > SPAWN_THRESHOLD) {
+      for (int j = 0; j < N_SPARKS; j++) {
+        if (!sparks[j].active) {
+
+          sparks[j].active = true;
+          sparks[j].age = 0;
+          sparks[j].color = channel_colors[i];
+
+          // К скорости канала прибавляем до 0,1 пикселя за кадр в зависимости от силы удара.
+          uint8_t magnitude = constrain(band_data[i].attack,127,255);
+          float base_speed = base_speed_by_channel[i];
+          float speed_bonus = (magnitude / 255.0f) * 0.1f;
+          sparks[j].speed = base_speed + speed_bonus;
+
+          break;
+        }
+      }
+    }
+  }
+}
+
+//****************************************************************************************
+// --- Эффект «Танцы плюс». Разводим искры от центра к краям ---
+//****************************************************************************************
+void effect_DanceParty() {
+
+  for (int i = 0; i < N_SPARKS; i++) {
+    if (sparks[i].active) {
+
+      sparks[i].age++;
+
+      // Расстояние от центра в пикселях.
+      int pos = (int)(sparks[i].age * sparks[i].speed);
+
+      // К краям ленты уменьшаем яркость от 255 до 30.
+
+      // Рисуем искры симметрично от центра.
+      int center = NUM_LEDS / 2;
+      if (center + pos < NUM_LEDS) strip.setPixelColor(center + pos, sparks[i].color, map(pos, 0, NUM_LEDS / 2, 255, 30));
+      if (center - 1 - pos >= 0) strip.setPixelColor(center - 1 - pos, sparks[i].color, map(pos, 0, NUM_LEDS / 2, 255, 30));
+
+      // У края ленты освобождаем место для новой искры.
+      if ((center + pos) >= NUM_LEDS) {
+        sparks[i].active = false;
+      }
+    }
+  }
+}
+
+//****************************************************************************************
+// --- Зажигаем звёзды в случайных точках ленты ---
+//****************************************************************************************
+void spawnStars(BandData* band_data) {
+  const uint8_t SPAWN_THRESHOLD = 40; // Порог атаки для рождения звезды
+
+  for (int i = 0; i < NUM_BANDS; i++) {
+    if (band_data[i].isNewPeak && band_data[i].attack > SPAWN_THRESHOLD) {
+
+      // На один пик в полосе зажигаем одну звезду.
+      for (int j = 0; j < MAX_STARS; j++) {
+        if (!starPool[j].active) {
+          starPool[j].active = true;
+          starPool[j].position = random(NUM_LEDS);
+          // Зажигаем звезду с полной яркостью.
+          starPool[j].brightness = 255;
+          starPool[j].color = channel_colors[i];
+
+          break;
+        }
+      }
+    }
+  }
+}
+
+//****************************************************************************************
+// --- Эффект «Звёзды». Отрисовка и плавное гашение ---
+//****************************************************************************************
+void effect_Stars() {
+
+  const int FADE_SPEED = 5; // Скорость затухания (чем больше, тем быстрее)
+
+  for (int i = 0; i < MAX_STARS; i++) {
+    if (starPool[i].active) {
+
+      // Рисуем звезду поверх фона.
+      strip.setPixelColor(starPool[i].position, starPool[i].color, starPool[i].brightness);
+
+      // Уменьшаем яркость к следующему кадру.
+      if (starPool[i].brightness > FADE_SPEED) {
+        starPool[i].brightness -= FADE_SPEED;
+      } else {
+        starPool[i].brightness = 0; // Погасла
+      }
+
+      // Освобождаем место для следующей звезды.
+      if (starPool[i].brightness == 0) {
+        starPool[i].active = false;
+      }
+    }
+  }
+}
