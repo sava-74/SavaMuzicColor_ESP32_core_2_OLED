@@ -94,19 +94,18 @@ static void drawBandSettings() {
   oled.print(" Гц");
   oled.drawPrint();
 
-  uint8_t setting[NUM_BANDS], input[NUM_BANDS];
-  const int mode = audio.view == 2;
+  uint8_t setting[NUM_BANDS];
   for (int i = 0; i < NUM_BANDS; ++i) {
     if (correction) {
-      setting[i] = noiseHeight(audio.openingLimit(mode, i));
-      input[i] = noiseHeight(spectrum.noise[mode][i]);
+      // Показываем запас от 0 до 24 дБ на всю высоту левого столбика.
+      setting[i] = (audio.correctionDb[i] * 255 + 12) / 24;
       continue;
     }
     const int offset = gain ? audio.gainDb[i] + 18 : 48 - audio.spanDb[i];
     setting[i] = (offset * 255 + 18) / 36;
   }
   // При входе сразу выводим обе шкалы, затем опускаем их со скоростью основного экрана.
-  gfx.equalizer8Dual(setting, correction ? input : spectrum.levels, false, 1,
+  gfx.equalizer8Dual(setting, spectrum.levels, false, 1,
                      firstBandFrame ? 0 : currentSettings.oledDecayMs, 19, 44);
   firstBandFrame = false;
   // Метку 0 дБ ставим только на левой половине пары.

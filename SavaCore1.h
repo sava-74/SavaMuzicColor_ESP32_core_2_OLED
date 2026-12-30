@@ -185,7 +185,6 @@ static void handleCommand(const Command &cmd) {
 static inline __attribute__((always_inline)) void loopCore1() {
   static BandData band_data_copy[NUM_BANDS] = {};
   static Spectrum frame = {};
-  static float inputMax[NUM_BANDS]; // Максимум до фильтрации за кадр OLED, дБFS.
   static uint32_t lastScreen;
   Command cmd;
   if (xQueueReceive(commands, &cmd, activeAudio ? 0 : portMAX_DELAY) == pdTRUE) {
@@ -197,9 +196,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
   const bool calibrationBlock = Analyzer::learning;
 #endif
   if (!Analyzer::nextBlock()) return;
-  static bool firstInput = true;
   if (Analyzer::learning) {
-    firstInput = true;
     memset(band_data_copy, 0, sizeof(band_data_copy));
     if (Analyzer::learnBlock()) xQueueOverwrite(calibration, &Analyzer::audio);
   } else {
@@ -213,11 +210,6 @@ static inline __attribute__((always_inline)) void loopCore1() {
     }
     uint8_t raw[NUM_BANDS];
     bool peaks[NUM_BANDS];
-    // Для коррекции сравниваем с порогом вход выбранного режима до усиления.
-    const auto &input = Analyzer::audio.view == 2 ? Analyzer::currentMusic.energy : Analyzer::currentMusic.peak;
-    for (int i = 0; i < NUM_BANDS; ++i)
-      inputMax[i] = firstInput || (Analyzer::rebase & (1u << i)) ? input[i] : fmaxf(inputMax[i], input[i]);
-    firstInput = false;
     Analyzer::update(raw, peaks);
     // Для дисплея выбираем максимумы за 40 мс прямо из FFT после шумопорога
     // и усиления. Спад каждого столбика рассчитываем на ядре 0 в SavaGFX_OLED.
@@ -237,11 +229,6 @@ static inline __attribute__((always_inline)) void loopCore1() {
       for (int m = 0; m < 2; ++m)
         for (int i = 0; i < NUM_BANDS; ++i)
           frame.noise[m][i] = Analyzer::gate.noise[m][i][frame.progress - 1];
-    } else if (!firstInput) {
-      const int mode = Analyzer::audio.view == 2;
-      for (int i = 0; i < NUM_BANDS; ++i)
-        frame.noise[mode][i] = lroundf(inputMax[i] * 10);
-      firstInput = true;
     }
     xQueueOverwrite(spectra, &frame);
     memset(frame.levels, 0, sizeof(frame.levels));
