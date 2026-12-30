@@ -195,8 +195,7 @@ static inline __attribute__((always_inline)) void loopCore0(uint32_t &lastDraw) 
     dirty = true;
   }
   const bool pressed = !measuring && !showResult && buttonsH();
-  const uint32_t timeout = currentMenuMode == MENU_MODE_BANDS ? 15000 : MENU_TIMEOUT;
-  const bool menu = menuTimeoutTimer.TOF(timeout, pressed || measuring || showResult);
+  const bool menu = menuTimeoutTimer.TOF(MENU_TIMEOUT, pressed || measuring || showResult);
 #if SAVA_PERF
   Perf::service(menu);
 #endif
