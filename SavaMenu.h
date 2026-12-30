@@ -6,6 +6,7 @@
 enum MenuMode {
   MENU_MODE_EFFECT,                                           // Режим выбора эффекта (по умолчанию)
   MENU_MODE_BANDS,
+  MENU_MODE_THRESHOLDS,
   MENU_MODE_SETTINGS                                          // Режим настроек (вход по длинному OK)
 };
 MenuMode currentMenuMode = MENU_MODE_EFFECT;                  // Текущий режим меню
@@ -160,6 +161,7 @@ static void drawNoise(bool live) {
 // --- Вывод эффекта и настроек на OLED ---
 //****************************************************************************************
 void Menu_OLED() {
+    if (currentMenuMode == MENU_MODE_THRESHOLDS) return drawNoise(false);
     if (currentMenuMode == MENU_MODE_BANDS) return drawBandSettings();
     if (currentMenuMode == MENU_MODE_SETTINGS && currentMenuItem == MENU_RELEASE)
       return drawOledDecay();
@@ -218,7 +220,15 @@ void Menu_OLED() {
             case MENU_GATE:
               oled.print(audio.enabled ? "Вкл." : audio.calibrated ? "Выкл." : "Нет замера");
               break;
-            case MENU_LEARN: oled.print("Нажми +"); break;
+            case MENU_LEARN:
+              oled.print("Нажми +");
+              if (audio.calibrated) {
+                oled.drawPrint();
+                oled.font(SF_Font_P8);
+                oled.cursor(0, 28, StrCenter);
+                oled.print("- Пороги");
+              }
+              break;
             case MENU_BACKGROUND: {
                 if (currentSettings.backgroundColor < 4) {
                     const char* backgroundNames[] = { "Зеленый", "Красный", "Синий", "Белый" };
@@ -290,6 +300,10 @@ bool buttonsH(){
       }
     }
 
+    // Из просмотра любой кнопкой возвращаемся к приглашению, замер не запускаем.
+    else if (currentMenuMode == MENU_MODE_THRESHOLDS) {
+      currentMenuMode = MENU_MODE_SETTINGS;
+    }
     else if (currentMenuMode == MENU_MODE_BANDS) {
       if (butOkLong) currentMenuMode = MENU_MODE_SETTINGS;
       else if (butOkShort) selectedBand = (selectedBand + 1) % NUM_BANDS;
@@ -340,8 +354,9 @@ bool buttonsH(){
             }
             [[fallthrough]];
           case MENU_LEARN:
-            if (butPlus) {
-
+            if (butMinus && audio.calibrated) {
+              currentMenuMode = MENU_MODE_THRESHOLDS;
+            } else if (butPlus) {
               measuring = true;
               spectrum.progress = 0;
             }
