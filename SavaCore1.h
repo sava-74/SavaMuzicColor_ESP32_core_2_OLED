@@ -7,6 +7,11 @@
 static_assert(ARDUINO_RUNNING_CORE == 1, "Arduino loop must run on core 1");
 
 //****************************************************************************************
+// --- Яркость фона для эффектов и комет ---
+//****************************************************************************************
+static uint8_t backgroundBrightness = 40;
+
+//****************************************************************************************
 // --- Функции эффектов ленты ---
 //****************************************************************************************
 void ColorMuzik(BandData* band_data);                       // эффект ЦветМузыка
@@ -108,6 +113,8 @@ static void handleCommand(const Command &cmd) {
     return;
   }
   ledSettings = cmd.settings;
+  const int percent = ledSettings.backgroundPercent;
+  backgroundBrightness = percent == 16 ? 40 : (percent * 255 + 50) / 100;
   if (cmd.type == PREVIEW_LENGTH) {
     while (!strip.canShow()) vTaskDelay(1);
     // В предпросмотре передаём 600 пикселей, чтобы при уменьшении длины
@@ -271,7 +278,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
   // После 20 с тишины переходим на кометы.
   if (idleTimer.TOF(IDLE_TIMEOUT, soundPresent)) {
     FlagIDLE = false;
-    strip.fillColor(backgr_colors[ledSettings.backgroundColor], BACKGROUND_BRIGHTNESS);
+    strip.fillColor(backgr_colors[ledSettings.backgroundColor], backgroundBrightness);
     switch(effect_to_draw){
         case 0:
           ColorMuzik(band_data_copy);
@@ -299,9 +306,9 @@ static inline __attribute__((always_inline)) void loopCore1() {
   }else {
     FlagIDLE = true;
     uint32_t comets_bg_color = strip.Color(
-      ((uint16_t)backgr_colors_rgb[ledSettings.backgroundColor][0] * BACKGROUND_BRIGHTNESS) >> 8, // R
-      ((uint16_t)backgr_colors_rgb[ledSettings.backgroundColor][1] * BACKGROUND_BRIGHTNESS) >> 8, // G
-      ((uint16_t)backgr_colors_rgb[ledSettings.backgroundColor][2] * BACKGROUND_BRIGHTNESS) >> 8  // B
+      ((uint16_t)backgr_colors_rgb[ledSettings.backgroundColor][0] * backgroundBrightness) >> 8, // R
+      ((uint16_t)backgr_colors_rgb[ledSettings.backgroundColor][1] * backgroundBrightness) >> 8, // G
+      ((uint16_t)backgr_colors_rgb[ledSettings.backgroundColor][2] * backgroundBrightness) >> 8  // B
     );
     strip.runCometsEffect(
       5,                        // количество комет

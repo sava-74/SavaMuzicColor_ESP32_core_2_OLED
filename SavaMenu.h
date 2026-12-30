@@ -15,7 +15,7 @@ MenuMode currentMenuMode = MENU_MODE_EFFECT;                  // Текущий 
 // --- Пункты меню настроек ---
 //****************************************************************************************
 enum MenuItem {
-  MENU_BRIGHTNESS, MENU_BACKGROUND, MENU_VIEW,
+  MENU_BRIGHTNESS, MENU_BACKGROUND, MENU_BACKGROUND_BRIGHTNESS, MENU_VIEW,
   MENU_GAIN, MENU_RANGE, MENU_GATE, MENU_LEARN, MENU_RELEASE
 };
 // После последнего пункта переходим к первому.
@@ -197,6 +197,10 @@ void Menu_OLED() {
             case MENU_RELEASE: break;
             case MENU_GATE:    oled.print("Шумопорог"); break;
             case MENU_LEARN:   oled.print("Замер шума"); break;
+            case MENU_BACKGROUND_BRIGHTNESS:
+              oled.font(SF_Font_P8);
+              oled.print("Яркость фона");
+              break;
             case MENU_BACKGROUND:   oled.print("Фон");        break;
         }
         oled.drawPrint();
@@ -229,6 +233,11 @@ void Menu_OLED() {
                 oled.print("- Пороги");
               }
               break;
+            case MENU_BACKGROUND_BRIGHTNESS:
+                oled.font(SF_Font_x2_P16);
+                oled.print(currentSettings.backgroundPercent);
+                oled.print("%");
+                break;
             case MENU_BACKGROUND: {
                 if (currentSettings.backgroundColor < 4) {
                     const char* backgroundNames[] = { "Зеленый", "Красный", "Синий", "Белый" };
@@ -337,6 +346,14 @@ bool buttonsH(){
           case MENU_BRIGHTNESS:
             currentSettings.brightness = constrain(currentSettings.brightness+5*step, 50, 100);
             break;
+          case MENU_BACKGROUND_BRIGHTNESS: {
+            // Между 15 и 20 % оставляем точную исходную яркость.
+            auto &percent = currentSettings.backgroundPercent;
+            if (percent == 16) percent = butPlus ? 20 : 15;
+            else if ((percent == 15 && butPlus) || (percent == 20 && butMinus)) percent = 16;
+            else percent = constrain(percent + 5 * step, 0, 100);
+            break;
+          }
           case MENU_BACKGROUND:
             currentSettings.backgroundColor = (currentSettings.backgroundColor+step+NUM_BG_OPTIONS)%NUM_BG_OPTIONS;
             break;
@@ -368,6 +385,7 @@ bool buttonsH(){
     const bool changed = currentSettings.currentEffect != before.currentEffect ||
                          currentSettings.brightness != before.brightness ||
                          currentSettings.backgroundColor != before.backgroundColor ||
+                         currentSettings.backgroundPercent != before.backgroundPercent ||
                          !(audio == soundBefore);
     // Повторный замер запускаем и без изменения настроек.
     // Новые пороги сохраняем после получения результата с ядра 1.

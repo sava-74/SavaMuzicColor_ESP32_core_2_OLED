@@ -92,7 +92,7 @@ void effect_Stroboscope(BandData* band_data) {
     }
     // Между вспышками меняем яркость фона по самой громкой полосе.
     const uint8_t max_level = maxBandLevel(band_data);
-    strip.fillColor(backgr_colors[ledSettings.backgroundColor],constrain(max_level, BACKGROUND_BRIGHTNESS, 255));
+    strip.fillColor(backgr_colors[ledSettings.backgroundColor], std::max(max_level, backgroundBrightness));
 }
 
 //****************************************************************************************

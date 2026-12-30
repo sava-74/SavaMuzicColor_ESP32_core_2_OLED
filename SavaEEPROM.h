@@ -85,6 +85,13 @@ void loadSettings() {
       currentSettings.oledDecayMs = releaseMs[audio.rate];
     }
     // Запоминаем значения после проверки диапазонов.
+    // В старой записи поля фона отсутствуют. Оставляем яркость 40 из 255.
+    const int percent = currentSettings.backgroundPercent;
+    if (currentSettings.backgroundKey != Settings{}.backgroundKey ||
+        percent > 100 || (percent != 16 && percent % 5)) {
+      currentSettings.backgroundKey = Settings{}.backgroundKey;
+      currentSettings.backgroundPercent = Settings{}.backgroundPercent;
+    }
     rememberSettings();
   } else {
     // Если метки нет, записываем начальные настройки.
