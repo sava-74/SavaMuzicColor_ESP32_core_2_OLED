@@ -76,7 +76,9 @@ void loadSettings() {
       const bool oldFormat = saved.bandsKey != audio.bandsKey;
       for (int i = 0; i < NUM_BANDS; ++i) {
         const int margin = saved.correctionDb[i];
-        if (margin > 24 || margin % 3) saved.correctionDb[i] = audio.correctionDb[i];
+        // У старой калибровки оставляем прежний запас, чтобы сохранить порог открытия.
+        if (fixedMargin && saved.calibrated) saved.correctionDb[i] = 3;
+        else if (margin > 24 || margin % 3) saved.correctionDb[i] = audio.correctionDb[i];
         const int gain = saved.gainDb[i], span = saved.spanDb[i];
         if (oldFormat || gain < -18 || gain > 18 || gain % 3)
           saved.gainDb[i] = saved.legacyGain;
