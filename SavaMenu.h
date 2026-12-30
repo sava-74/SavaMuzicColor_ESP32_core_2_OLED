@@ -61,13 +61,6 @@ void Vizual_OLED() {
 }
 
 //****************************************************************************************
-// --- Шкала фона и порогов от −120 до 0 дБFS ---
-//****************************************************************************************
-static uint8_t noiseHeight(int db10) {
-  return ((constrain(db10, -1200, 0) + 1200) * 255 + 600) / 1200;
-}
-
-//****************************************************************************************
 // --- Коррекция шума, усиление и диапазон восьми полос ---
 //****************************************************************************************
 static void drawBandSettings() {
@@ -153,11 +146,12 @@ static void drawNoise(bool live) {
   constexpr int total = Analyzer::MusicGate::count;
   const int count = spectrum.progress;
   uint8_t bars[2][NUM_BANDS] = {};
-  // Для обеих половин используем шкалу от −120 до 0 дБFS. Слева пик, справа энергия.
+  // Слева пик, справа энергия. Учитываем усиление и диапазон, сам фон не отсекаем.
   if (!live || count) {
     for (int m = 0; m < 2; ++m)
       for (int i = 0; i < NUM_BANDS; ++i) {
-        bars[m][i] = noiseHeight(live ? spectrum.noise[m][i] : audio.openingLimit(m, i));
+        const int db10 = live ? spectrum.noise[m][i] : audio.openingLimit(m, i);
+        bars[m][i] = audio.bandLevel(i, db10 / 10.0f);
       }
   }
   oled.font(SF_Font_P8);

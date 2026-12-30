@@ -29,6 +29,15 @@ struct AudioSettings {
   int openingLimit(int mode, int band) const {
     return threshold[mode][band] + 10 * correctionDb[band];
   }
+  //****************************************************************************************
+  // --- Высота полосы на основном экране и при замере шума ---
+  //****************************************************************************************
+  uint8_t bandLevel(int band, float db) const {
+    // При усилении 0 дБ отсчитываем от −48 дБFS до верхней границы полосы.
+    const float span = spanDb[band];
+    const float h = constrain(db + gainDb[band] + 48, 0.f, span);
+    return lroundf(h * (255.f / span));
+  }
 };
 static_assert(offsetof(AudioSettings, bandsKey) == 44);
 constexpr int releaseMs[] = {0, 80, 160, 320, 640, 960};
@@ -361,11 +370,8 @@ static void update(uint8_t *levels, bool *peaks) {
   const int m = audio.view == 2;
   for (int i = 0; i < 8; ++i) {
     const float db = m ? currentMusic.energy[i] : currentMusic.peak[i];
-    // Сравниваем с фоном в дБFS до усиления. При 0 дБ отсчёт начинаем с −48 дБFS.
-    // Высоту до 255 растягиваем на диапазон выбранной полосы.
-    const float span = audio.spanDb[i];
-    const float h = gate.pass(m,i,db) ? constrain(db+audio.gainDb[i]+48, 0.f, span) : 0.f;
-    levels[i] = lroundf(h * (255.f/span));
+    // Проверяем шумопорог до усиления.
+    levels[i] = gate.pass(m,i,db) ? audio.bandLevel(i, db) : 0;
     // После изменения шкалы запоминаем первый уровень без срабатывания по удару.
     peaks[i] = !(rebase & (1u << i)) && levels[i] > previous[i]+25;
     previous[i] = levels[i];
