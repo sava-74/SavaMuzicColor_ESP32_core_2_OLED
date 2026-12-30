@@ -16,7 +16,7 @@ MenuMode currentMenuMode = MENU_MODE_EFFECT;                  // Текущий 
 //****************************************************************************************
 enum MenuItem {
   MENU_BRIGHTNESS, MENU_BACKGROUND, MENU_BACKGROUND_BRIGHTNESS, MENU_VIEW,
-  MENU_GAIN, MENU_RANGE, MENU_GATE, MENU_LEARN, MENU_RELEASE
+  MENU_GATE, MENU_LEARN, MENU_GAIN, MENU_RANGE, MENU_RELEASE
 };
 // После последнего пункта переходим к первому.
 constexpr int MENU_COUNT = MENU_RELEASE + 1;
@@ -186,7 +186,9 @@ void Menu_OLED() {
 
     // Настройки
     else if (currentMenuMode == MENU_MODE_SETTINGS) {
-        oled.cursor(0, 8, StrCenter);
+        const bool scrollTitle = currentMenuItem == MENU_BACKGROUND_BRIGHTNESS;
+        oled.cursor(0, 8, scrollTitle ? StrScroll : StrCenter);
+        if (scrollTitle) oled.scroll(true, anyButtonReset);
 
         switch (currentMenuItem) {
             case MENU_BRIGHTNESS:   oled.print("Яркость");    break;
@@ -198,7 +200,6 @@ void Menu_OLED() {
             case MENU_GATE:    oled.print("Шумопорог"); break;
             case MENU_LEARN:   oled.print("Замер шума"); break;
             case MENU_BACKGROUND_BRIGHTNESS:
-              oled.font(SF_Font_P8);
               oled.print("Яркость фона");
               break;
             case MENU_BACKGROUND:   oled.print("Фон");        break;
@@ -213,6 +214,7 @@ void Menu_OLED() {
                 oled.print("%");
                 break;
 
+            case MENU_LEARN:
             case MENU_GAIN:
             case MENU_RANGE:
               oled.print("- Нажми +");
@@ -224,17 +226,7 @@ void Menu_OLED() {
             case MENU_GATE:
               oled.print(audio.enabled ? "Вкл." : audio.calibrated ? "Выкл." : "Нет замера");
               break;
-            case MENU_LEARN:
-              oled.print("Нажми +");
-              if (audio.calibrated) {
-                oled.drawPrint();
-                oled.font(SF_Font_P8);
-                oled.cursor(0, 28, StrCenter);
-                oled.print("- Пороги");
-              }
-              break;
             case MENU_BACKGROUND_BRIGHTNESS:
-                oled.font(SF_Font_x2_P16);
                 oled.print(currentSettings.backgroundPercent);
                 oled.print("%");
                 break;
