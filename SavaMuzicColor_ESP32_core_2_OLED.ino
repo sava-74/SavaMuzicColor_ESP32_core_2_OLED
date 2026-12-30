@@ -156,6 +156,7 @@ struct Command {
 };
 struct Spectrum {
   uint8_t levels[NUM_BANDS]; // Максимумы за 40 мс, диапазон 0…255.
+  int16_t noise[2][NUM_BANDS]; // Пик и энергия до фильтрации, десятые доли дБFS.
   bool idle;
   int progress;              // Число накопленных кадров фона из 150.
 };

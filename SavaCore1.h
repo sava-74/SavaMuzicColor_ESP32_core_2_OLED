@@ -212,6 +212,12 @@ static inline __attribute__((always_inline)) void loopCore1() {
     lastScreen = millis();
     frame.idle = FlagIDLE;
     frame.progress = Analyzer::learning ? Analyzer::gate.collected : 0;
+    // Берём последний полный кадр замера до сортировки выборки.
+    if (frame.progress) {
+      for (int m = 0; m < 2; ++m)
+        for (int i = 0; i < NUM_BANDS; ++i)
+          frame.noise[m][i] = Analyzer::gate.noise[m][i][frame.progress - 1];
+    }
     xQueueOverwrite(spectra, &frame);
     memset(frame.levels, 0, sizeof(frame.levels));
   }

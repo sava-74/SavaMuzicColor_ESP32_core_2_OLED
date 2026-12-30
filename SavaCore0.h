@@ -182,15 +182,21 @@ static void setupCore0() {
 // Опрашиваем кнопки и при отсутствии данных от АЦП.
 // Пороги шума принимаем по отдельной очереди.
 static inline __attribute__((always_inline)) void loopCore0(uint32_t &lastDraw) {
+  static uint32_t resultStart;
+  static bool showResult;
+  if (showResult && millis() - resultStart >= 3000) showResult = false;
   xQueueReceive(spectra, &spectrum, 0);
   if (measuring && xQueueReceive(calibration, &audio, 0) == pdTRUE) {
     measuring = false;
+    // Пока показываем пороги, ядро 1 уже обрабатывает музыку.
+    resultStart = millis();
+    showResult = true;
     currentMenuItem = MENU_GATE;
     dirty = true;
   }
-  const bool pressed = !measuring && buttonsH();
+  const bool pressed = !measuring && !showResult && buttonsH();
   const uint32_t timeout = currentMenuMode == MENU_MODE_BANDS ? 15000 : MENU_TIMEOUT;
-  const bool menu = menuTimeoutTimer.TOF(timeout, pressed || measuring);
+  const bool menu = menuTimeoutTimer.TOF(timeout, pressed || measuring || showResult);
 #if SAVA_PERF
   Perf::service(menu);
 #endif
@@ -210,13 +216,8 @@ static inline __attribute__((always_inline)) void loopCore0(uint32_t &lastDraw) 
   if (millis()-lastDraw >= 40) {
     lastDraw = millis();
     oled.clear();
-    if (measuring) {
-      oled.font(SF_Font_x2_P16);
-      oled.cursor(0, 8, StrCenter);
-      oled.print("Тишина");
-      oled.drawPrint();
-      if (spectrum.progress) oled.rect(0, 40, 128*spectrum.progress/150, 16, ADD_UP, FILL);
-    } else if (menu) Menu_OLED();
+    if (measuring || showResult) drawNoise(measuring);
+    else if (menu) Menu_OLED();
     else if (spectrum.idle) IDLE_OLED();
     else Vizual_OLED();
     oled.display();

@@ -124,6 +124,39 @@ static void drawOledDecay() {
 }
 
 //****************************************************************************************
+// --- Замер шума и пороги открытия полос ---
+//****************************************************************************************
+static void drawNoise(bool live) {
+  constexpr int total = Analyzer::MusicGate::count;
+  const int count = spectrum.progress;
+  const auto &source = live ? spectrum.noise : audio.threshold;
+  uint8_t bars[2][NUM_BANDS] = {};
+  // Для обеих половин используем шкалу от −120 до 0 дБFS. Слева пик, справа энергия.
+  if (!live || count) {
+    for (int m = 0; m < 2; ++m)
+      for (int i = 0; i < NUM_BANDS; ++i) {
+        const int db = constrain(source[m][i], -1200, 0);
+        bars[m][i] = ((db + 1200) * 255 + 600) / 1200;
+      }
+  }
+  oled.font(SF_Font_P8);
+  oled.cursor(0, 0, StrCenter);
+  if (live) {
+    oled.print("Тишина ");
+    oled.print(((total - count) * 40 + 999) / 1000);
+    oled.print(" с");
+  } else oled.print("Шумопорог");
+  oled.drawPrint();
+  gfx.equalizer8Dual(bars[0], bars[1], false, 1, 0, 8, 48);
+  if (live) gfx.progressBar_H(0, 60, 128, 3, 100 * count / total, false);
+  else {
+    oled.cursor(0, 56, StrCenter);
+    oled.print("Пик / Энергия");
+    oled.drawPrint();
+  }
+}
+
+//****************************************************************************************
 // --- Вывод эффекта и настроек на OLED ---
 //****************************************************************************************
 void Menu_OLED() {
@@ -185,7 +218,7 @@ void Menu_OLED() {
             case MENU_GATE:
               oled.print(audio.enabled ? "Вкл." : audio.calibrated ? "Выкл." : "Нет замера");
               break;
-            case MENU_LEARN: oled.print("+ Старт"); break;
+            case MENU_LEARN: oled.print("Нажми +"); break;
             case MENU_BACKGROUND: {
                 if (currentSettings.backgroundColor < 4) {
                     const char* backgroundNames[] = { "Зеленый", "Красный", "Синий", "Белый" };
