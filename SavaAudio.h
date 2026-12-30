@@ -49,7 +49,7 @@ alignas(4) static uint8_t raw[BYTES];
 static adc_continuous_data_t samples[HOP];
 static uint16_t signalData[N];
 alignas(16) static float fft[2*N];
-static float hann[N], weights;
+static float hann[N], powerScale;
 
 //****************************************************************************************
 // --- Границы восьми частотных полос ---
@@ -60,9 +60,6 @@ constexpr int musicLast[] = {4, 8, 16, 32, 48, 80, 128, 192};
 // Бин 192 соответствует 12 кГц при частоте выборки 32 кГц.
 constexpr int lastMusicBin = musicLast[sizeof(musicLast) / sizeof(musicLast[0]) - 1];
 static_assert(lastMusicBin < N/2, "Music bands must stay below Nyquist");
-// Индекс совпадает с номером бина. Нулевой элемент пропускаем.
-static float magnitude[lastMusicBin + 1];
-
 //****************************************************************************************
 // --- Пик и энергия по каждой полосе ---
 //****************************************************************************************
@@ -76,22 +73,23 @@ static int musicSteps;
 //****************************************************************************************
 // --- Расчёт пика и энергии полосы в дБFS ---
 //****************************************************************************************
-// Для пика берём наибольший модуль, для энергии складываем квадраты модулей.
+// Из комплексных бинов FFT берём мощность Re² + Im². Бин 0 пропускаем.
+// Нормируем максимум и сумму один раз на полосу.
 // После окна Ханна тон в центре бина даёт суммарную мощность
 // 1 + 0,25 + 0,25 = 1,5, если все три бина попали в полосу.
 // Делим сумму на 1,5, чтобы для такого тона пик и энергия совпадали.
-static void measureMusic(const float *spectrum) {
+static void measureMusic() {
   int k = 1;
   for (int b = 0; b < 8; ++b) {
     float maxPower = 0, sumPower = 0;
     for (; k <= musicLast[b]; ++k) {
-      const float power = spectrum[k]*spectrum[k];
+      const float re = fft[2*k], im = fft[2*k+1];
+      const float power = re*re + im*im;
       maxPower = fmaxf(maxPower, power);
       sumPower += power;
     }
-    constexpr float full = 2048.0f*2048.0f;
-    currentMusic.peak[b] = 10*log10f(fmaxf(maxPower/full, 1e-12f));
-    currentMusic.energy[b] = 10*log10f(fmaxf(sumPower/(1.5f*full), 1e-12f));
+    currentMusic.peak[b] = 10*log10f(fmaxf(maxPower * powerScale, 1e-12f));
+    currentMusic.energy[b] = 10*log10f(fmaxf(sumPower * powerScale / 1.5f, 1e-12f));
   }
 }
 
@@ -195,10 +193,14 @@ static void initAudio() {
   ready = xQueueCreate(DEPTH, sizeof(uint32_t));
   check(ready ? ESP_OK : ESP_ERR_NO_MEM, "queue");
   check(dsps_fft2r_init_fc32(nullptr, N), "FFT init");
+  float weights = 0;
   for (int i = 0; i < N; ++i) {
     hann[i] = 0.5f - 0.5f*cosf(2.0f*PI*i/N);
     weights += hann[i];
   }
+  // Учитываем односторонний спектр, сумму окна Ханна и амплитуду АЦП 2048.
+  const float scale = 2.0f / (weights * 2048.0f);
+  powerScale = scale * scale;
 
   // В Arduino-ESP32 4.0.0 формат данных DMA задаёт драйвер АЦП.
   adc_continuous_handle_cfg_t pool = {};
@@ -251,12 +253,7 @@ static const char *processBlock() {
   }
   if (dsps_fft2r_fc32(fft, N) != ESP_OK || dsps_bit_rev_fc32(fft, N) != ESP_OK)
     return "fft";
-  // Модули считаем только для бинов 1…192 (62,5 Гц…12 кГц).
-  for (int k = 1; k <= lastMusicBin; ++k) {
-    float re = fft[2*k], im = fft[2*k+1];
-    magnitude[k] = 2.0f*sqrtf(re*re+im*im)/weights;
-  }
-  measureMusic(magnitude);
+  measureMusic();
   return nullptr;
 }
 
