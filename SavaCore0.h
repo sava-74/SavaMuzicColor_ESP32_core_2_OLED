@@ -199,13 +199,17 @@ static inline __attribute__((always_inline)) void loopCore0(uint32_t &lastDraw) 
 #if SAVA_PERF
   Perf::service(menu);
 #endif
-  // При листании списка фон не показываем. По тайм-ауту снимаем заливку до записи EEPROM.
-  static bool previewActive;
-  const bool preview = menu && currentMenuMode == MENU_MODE_SETTINGS &&
-                       (settingsMenu.id() == MENU_BACKGROUND || settingsMenu.id() == MENU_BACKGROUND_BRIGHTNESS);
-  if (preview != previewActive) {
-    sendCommand(preview ? BEGIN_BACKGROUND : END_BACKGROUND);
-    previewActive = preview;
+  // Включаем заливку только внутри настройки. Снимаем её до записи EEPROM.
+  static CommandType activePreview = END_PREVIEW;
+  CommandType preview = END_PREVIEW;
+  if (menu && currentMenuMode == MENU_MODE_SETTINGS) {
+    const auto item = settingsMenu.id();
+    if (item == MENU_BRIGHTNESS) preview = BEGIN_BRIGHTNESS;
+    else if (item == MENU_BACKGROUND || item == MENU_BACKGROUND_BRIGHTNESS) preview = BEGIN_BACKGROUND;
+  }
+  if (preview != activePreview) {
+    sendCommand(preview);
+    activePreview = preview;
   }
   if (menuExitTrigger.FT(menu)) {
     currentMenuMode = MENU_MODE_EFFECT;

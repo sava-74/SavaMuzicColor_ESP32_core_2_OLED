@@ -150,7 +150,7 @@ static_assert(sizeof(Settings) <= 24 && 24 + sizeof(AudioSettings) <= EEPROM_SIZ
 // Команды передаём по порядку, для OLED оставляем в очереди последний кадр.
 enum CommandType {
   INIT_DEVICE, PREVIEW_LENGTH, START_AUDIO, APPLY_SETTINGS, LEARN_NOISE, PAUSE_DMA,
-  BEGIN_BACKGROUND, END_BACKGROUND
+  BEGIN_BACKGROUND, BEGIN_BRIGHTNESS, END_PREVIEW
 };
 struct Command {
   CommandType type;

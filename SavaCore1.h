@@ -93,9 +93,9 @@ static void accumulateEffects(const uint8_t *raw, const bool *peaks, BandData *b
 }
 
 //****************************************************************************************
-// --- Предпросмотр фона и отсчёт времени в режиме «Авто» ---
+// --- Предпросмотр яркости и фона, отсчёт времени в режиме «Авто» ---
 //****************************************************************************************
-static bool previewBackground;
+static CommandType previewMode = END_PREVIEW;
 static uint32_t previewStarted;
 static uint32_t autoStarted;
 static bool autoRunning;
@@ -106,15 +106,15 @@ static uint8_t autoEffect;
 //****************************************************************************************
 // При настройке длины ленты АЦП ещё не запущен.
 static void handleCommand(const Command &cmd) {
-  if (cmd.type == BEGIN_BACKGROUND) {
-    previewStarted = millis();
-    previewBackground = true;
+  if (cmd.type == BEGIN_BACKGROUND || cmd.type == BEGIN_BRIGHTNESS) {
+    if (previewMode == END_PREVIEW) previewStarted = millis();
+    previewMode = cmd.type;
     return;
   }
-  if (cmd.type == END_BACKGROUND) {
+  if (cmd.type == END_PREVIEW) {
     // Сдвигаем начало интервала на время просмотра, сохраняем остаток до смены эффекта.
     if (autoRunning) autoStarted += millis() - previewStarted;
-    previewBackground = false;
+    previewMode = END_PREVIEW;
     return;
   }
   if (cmd.type == PAUSE_DMA) {
@@ -277,14 +277,15 @@ static inline __attribute__((always_inline)) void loopCore1() {
   // Суммируем восемь уровней (0…2040). При сумме выше 50 продлеваем работу эффекта.
   const int IDLE_LEVEL_THRESHOLD = 50;
   bool soundPresent = (totalLevelForIdleCheck > IDLE_LEVEL_THRESHOLD);
+  const bool previewActive = previewMode != END_PREVIEW;
   uint8_t effect_to_draw = ledSettings.currentEffect;
   if (effect_to_draw == 5) {
     const uint32_t now = millis();
     if (!autoRunning) {
       autoRunning = true;
-      autoStarted = previewBackground ? previewStarted : now;
+      autoStarted = previewActive ? previewStarted : now;
       autoEffect = 0;
-    } else if (!previewBackground && now - autoStarted >= TIMERAUTOCYCLE) {
+    } else if (!previewActive && now - autoStarted >= TIMERAUTOCYCLE) {
       autoEffect = (autoEffect + 1) % 5;
       autoStarted = now;
     }
@@ -302,7 +303,10 @@ static inline __attribute__((always_inline)) void loopCore1() {
 
   // После 20 с тишины переходим на кометы.
   FlagIDLE = !idleTimer.TOF(IDLE_TIMEOUT, soundPresent);
-  if (previewBackground) {
+  if (previewMode == BEGIN_BRIGHTNESS) {
+    // Общую яркость применяем один раз в show(). Цвет и яркость фона не учитываем.
+    strip.fill(WHITE);
+  } else if (previewMode == BEGIN_BACKGROUND) {
     // Показываем только фон. При выборе «Выкл.» в палитре уже стоит чёрный.
     strip.fillColor(backgr_colors[ledSettings.backgroundColor], backgroundBrightness);
   } else if (!FlagIDLE) {
@@ -345,7 +349,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
   strip.show();
 #if SAVA_PERF
   // В отчёте отделяем кадры предпросмотра (бит 6) от эффектов и комет.
-  Perf::sent(frameBegin, FlagIDLE && !previewBackground, previewBackground ? 6 : effect_to_draw);
+  Perf::sent(frameBegin, FlagIDLE && !previewActive, previewActive ? 6 : effect_to_draw);
 #endif
 
   // После кадра сбрасываем только максимумы. Спад продолжаем со следующей порции.
