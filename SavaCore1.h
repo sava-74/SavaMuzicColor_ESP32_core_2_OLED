@@ -14,6 +14,7 @@ static uint8_t backgroundBrightness = 40;
 //****************************************************************************************
 // --- Функции эффектов ленты ---
 //****************************************************************************************
+static void setupColorDecay();
 void ColorMuzik();                                          // эффект ЦветМузыка
 void effect_Stroboscope(BandData* band_data);               // эффект Стробоскоп
 void effect_VuMeter_Gradient(BandData* band_data);          // эффект VU-Метр Градиент
@@ -55,12 +56,6 @@ static bool activeAudio;
 //****************************************************************************************
 // --- Независимый спад цветомузыки, фона стробоскопа, VU-метра и контроля тишины ---
 //****************************************************************************************
-#define COLOR_MUSIC_THRESHOLD 0     // Порог свечения, 0–255. Ниже и на пороге оставляем фон.
-#define COLOR_MUSIC_BASE_PERCENT 50 // Доля энергии в базовом свечении, 0–100%.
-constexpr int COLOR_BASE_MS = 320;  // Полный спад базы, мс.
-constexpr int COLOR_ACCENT_MS = 80; // Полный спад акцента, мс.
-static_assert(COLOR_MUSIC_THRESHOLD >= 0 && COLOR_MUSIC_THRESHOLD <= 255);
-static_assert(COLOR_MUSIC_BASE_PERCENT >= 0 && COLOR_MUSIC_BASE_PERCENT <= 100);
 struct EffectDecay {
   float level[NUM_BANDS];
   uint8_t maximum[NUM_BANDS];
@@ -78,8 +73,7 @@ static void resetEffects(int ms) {
     *env = {};
     env->drop = ms ? 255.0f * 4 / ms : 255.0f;
   }
-  colorBase.drop = 255.0f * 4 / COLOR_BASE_MS;
-  colorAccent.drop = 255.0f * 4 / COLOR_ACCENT_MS;
+  setupColorDecay();
 }
 
 //****************************************************************************************
