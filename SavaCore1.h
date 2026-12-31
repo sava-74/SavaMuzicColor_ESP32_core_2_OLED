@@ -159,12 +159,8 @@ static void handleCommand(const Command &cmd) {
   // Новый масштаб меняет только свою полосу. Остальные атаки и максимумы сохраняем.
   for (int i = 0; i < NUM_BANDS; ++i) {
     const bool marginChanged = cmd.sound.correctionDb[i] != Analyzer::audio.correctionDb[i];
-    if (marginChanged) {
-      // Новый порог проверяем без гистерезиса предыдущего кадра.
-      for (auto &row : Analyzer::gate.opened) row[i] = false;
-    }
     if ((!marginChanged || !cmd.sound.enabled) && cmd.sound.gainDb[i] == Analyzer::audio.gainDb[i] &&
-        cmd.sound.spanDb[i] == Analyzer::audio.spanDb[i]) continue;
+        cmd.sound.rangeStep[i] == Analyzer::audio.rangeStep[i]) continue;
     Analyzer::rebase |= 1u << i;
     for (auto *env : envelopes) {
       env->level[i] = 0;
@@ -182,7 +178,7 @@ static void handleCommand(const Command &cmd) {
     strip.show();
   }
   strip.setBrightness(map(ledSettings.brightness, 50, 100, 127, 255));
-  Analyzer::gate.enabled = cmd.sound.enabled;
+  Analyzer::gate.prepare();
   if (cmd.type == LEARN_NOISE) {
     blackFramePending = true;
     Analyzer::learning = true;
@@ -254,17 +250,9 @@ static inline __attribute__((always_inline)) void loopCore1() {
   }
   wasStrobeActive = strobeActive;
   const bool needRms = strobeActive && backgr_colors[ledSettings.backgroundColor] != BLACK;
-  if (Analyzer::needRms && !needRms) {
-    Analyzer::gate.rmsOpen = false;
-    strobeLevel = 0;
-  }
+  if (!needRms) strobeLevel = 0;
   Analyzer::needRms = needRms;
-  const bool needEnergy = colorActive || strobeActive || Analyzer::audio.view == 2;
-  if (Analyzer::needEnergy && !needEnergy) {
-    auto &energy = Analyzer::gate.opened[1];
-    memset(energy, 0, sizeof(energy));
-  }
-  Analyzer::needEnergy = needEnergy;
+  Analyzer::needEnergy = colorActive || (strobeActive && STROBE_FLASH_ENABLED) || Analyzer::audio.view == 2;
   if (!Analyzer::nextBlock()) return;
   if (Analyzer::learning) {
     memset(band_data_copy, 0, sizeof(band_data_copy));
@@ -281,7 +269,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
     Analyzer::AudioLevels levels;
     bool peaks[NUM_BANDS];
     Analyzer::update(levels, peaks);
-    if (strobeActive) strobeBeat.updateBeat(levels.energy);
+    if (strobeActive && STROBE_FLASH_ENABLED) strobeBeat.updateBeat(levels.energy);
     if (needRms) updateStrobeBackground(levels.rms);
     const auto *screen = Analyzer::audio.view == 2 ? levels.energy : levels.peak;
     // Для дисплея выбираем максимумы за 40 мс прямо из FFT после шумопорога

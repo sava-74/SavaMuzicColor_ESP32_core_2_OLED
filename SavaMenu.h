@@ -79,9 +79,9 @@ static void drawBandSettings() {
   const bool gain = currentMenuItem == MENU_GAIN;
   const bool correction = currentMenuItem == MENU_CORRECTION;
   const bool range = currentMenuItem == MENU_RANGE;
-  // Чем уже шкала в дБ, тем выше столбик при том же звуке.
+  // Показываем положение регулятора 0…100 % по 13 ступеням.
   const int value = correction ? audio.correctionDb[selectedBand] :
-                    gain ? audio.gainDb[selectedBand] : ((48 - audio.spanDb[selectedBand]) * 100 + 18) / 36;
+                    gain ? audio.gainDb[selectedBand] : (audio.rangeStep[selectedBand] * 100 + 6) / 12;
   oled.font(SF_Font_P8);
   oled.cursor(0, 0, StrCenter);
   oled.print("Канал ");
@@ -102,7 +102,7 @@ static void drawBandSettings() {
       setting[i] = (audio.correctionDb[i] * 255 + 12) / 24;
       continue;
     }
-    const int offset = gain ? audio.gainDb[i] + 18 : 48 - audio.spanDb[i];
+    const int offset = gain ? audio.gainDb[i] + 18 : 3 * audio.rangeStep[i];
     setting[i] = (offset * 255 + 18) / 36;
   }
   // При входе сразу выводим обе шкалы, затем опускаем их со скоростью основного экрана.
@@ -158,8 +158,8 @@ static void drawNoise(bool live) {
   if (!live || count) {
     for (int m = 0; m < 2; ++m)
       for (int i = 0; i < NUM_BANDS; ++i) {
-        const int db10 = live ? spectrum.noise[m][i] : audio.openingLimit(m, i);
-        bars[m][i] = audio.bandLevel(i, db10 / 10.0f);
+        const float value = live ? spectrum.noise[m][i] : audio.openingLimit(m, i);
+        bars[m][i] = outputLevel(value * audio.bandScale(i));
       }
   }
   oled.font(SF_Font_P8);
@@ -350,10 +350,8 @@ bool buttonsH(){
         auto &gain = audio.gainDb[selectedBand];
         gain = constrain(gain + step, -18, 18);
       } else {
-        auto &span = audio.spanDb[selectedBand];
-        // Со старых 47 дБ переходим к ближайшей ступени в сторону нажатия.
-        if (span == 47) span = butPlus ? 45 : 48;
-        else span = constrain(span - step, 12, 48);
+        auto &position = audio.rangeStep[selectedBand];
+        position = constrain(position + (butPlus ? 1 : -1), 0, 12);
       }
     }
   }

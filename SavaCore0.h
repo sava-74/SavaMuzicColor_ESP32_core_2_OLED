@@ -40,7 +40,7 @@ static void setupCore0() {
   oled.display();
   delay(500);
 
-  Analyzer::check(EEPROM.begin(EEPROM_SIZE) ? ESP_OK : ESP_FAIL, "EEPROM");
+  Analyzer::check(linearStore.begin(EEPROM_SIZE) ? ESP_OK : ESP_FAIL, "EEPROM");
   oled.cursor(0, 9, StrLeft);
   oled.print("Подключение памяти...");
   oled.drawPrint();
@@ -114,9 +114,9 @@ static void setupCore0() {
       tempNumLeds = constrain(tempNumLeds, 60, MAX_LEDS);
       bool c_ok = (digitalRead(BTN_OK_PIN) == LOW);
       if(c_ok) {
-        EEPROM.put(offsetof(Settings, numLeds), tempNumLeds);
-        EEPROM.put(offsetof(Settings, magic_key), EEPROM_MAGIC_KEY);
-        EEPROM.commit();                                                  // Сохраняем настройки в EEPROM
+        linearStore.put(offsetof(Settings, numLeds), tempNumLeds);
+        linearStore.put(offsetof(Settings, magic_key), EEPROM_MAGIC_KEY);
+        linearStore.commit();                                                  // Сохраняем настройки в EEPROM
 #if SAVA_SERIAL
         Serial.print("Новое кол-во пикселей: "); Serial.println(tempNumLeds);
 #endif

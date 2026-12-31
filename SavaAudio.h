@@ -5,46 +5,57 @@
 //****************************************************************************************
 // --- Настройки звука и пороги шума в EEPROM ---
 //****************************************************************************************
-// С адреса 24 храним настройки звука и пороги каждой полосы.
-// Метку и порог RMS размещаем в прежних байтах выравнивания.
-constexpr uint8_t RMS_KEY = 0xA7;
+// Переводим настройки с шагом 3 дБ в множители амплитуды от −18 до +24 дБ.
+constexpr float gainFactors[] = {
+  0.12589254f, 0.17782794f, 0.25118864f, 0.35481339f, 0.50118723f, 0.70794578f,
+  1.f, 1.41253754f, 1.99526231f, 2.81838293f, 3.98107171f, 5.62341325f,
+  7.94328235f, 11.22018454f, 15.84893192f
+};
+// Кнопкой «+» повышаем чувствительность. Каждые две ступени вдвое сужаем диапазон.
+constexpr float upperLimit[] = {
+  2048.f, 1448.1547f, 1024.f, 724.07734f, 512.f, 362.03867f, 256.f,
+  181.01934f, 128.f, 90.50967f, 64.f, 45.25483f, 32.f
+};
+
+//****************************************************************************************
+// --- Округление уровня для ленты и OLED ---
+//****************************************************************************************
+static uint8_t outputLevel(float value) {
+  return lroundf(constrain(value, 0.f, 255.f));
+}
+
 struct AudioSettings {
-  // Сравнение по полям включает оба набора порогов всех восьми полос.
-  bool operator==(const AudioSettings&) const = default;
-  uint32_t key = 0x53415631;
-  int8_t legacyGain = 0;      // Прежнее общее усиление для чтения старой EEPROM
-  uint8_t view = 1;           // OLED: 1 — пик, 2 — энергия.
-  uint8_t rate = 4;           // Сохранённый индекс спада ленты (0…5). Меню OLED его не меняет.
+  uint32_t key = 0x4C494E01; // Версия 1 линейных порогов.
+  uint8_t view = 1;          // OLED: 1 — пик, 2 — энергия.
+  uint8_t rate = 4;          // Индекс спада ленты, 0…5.
   uint8_t enabled = 0;
-  uint8_t calibrated = 0;
-  uint8_t rmsKey = 0;
-  int16_t threshold[2][8] = {}; // Фон до прибавки запаса, десятые доли дБFS.
-  int16_t rmsNoise = 0;         // Фон RMS без коррекции, десятые доли дБFS.
-  // Первые 44 байта сохраняем на прежних местах. Новые поля идут после порогов.
-  uint32_t bandsKey = 0x53423801;
-  int8_t gainDb[8] = {-12, -12, -9, -6, 0, 3, 9, 12};  // Усиление каждой полосы, −18…+18 дБ.
-  uint8_t spanDb[8] = {30, 30, 30, 30, 30, 30, 30, 30}; // 50 % на шкале диапазона.
-  uint8_t correctionDb[8] = {12, 12, 12, 12, 12, 12, 12, 12}; // Запас 0…24 дБ с шагом 3 дБ.
+  uint8_t calibrated = 0;    // Все 17 порогов измеряем вместе.
+  float threshold[2][8] = {}; // Пик и энергия без коррекции, ед. АЦП.
+  float rmsNoise = 0;         // Общий шум до коррекции, ед. АЦП.
+  int8_t gainDb[8] = {-12, -12, -9, -6, 0, 3, 9, 12}; // −18…+18 дБ, шаг 3 дБ.
+  uint8_t rangeStep[8] = {6, 6, 6, 6, 6, 6, 6, 6}; // 0…12, середина — 256 ед. АЦП.
+  uint8_t correctionDb[8] = {3, 3, 3, 3, 3, 3, 3, 3}; // 0…24 дБ, шаг 3 дБ.
 
   //****************************************************************************************
-  // --- Порог открытия в десятых долях дБFS ---
+  // --- Сравнение настроек перед записью ---
   //****************************************************************************************
-  int openingLimit(int mode, int band) const {
-    return threshold[mode][band] + 10 * correctionDb[band];
+  bool operator==(const AudioSettings&) const = default;
+
+  //****************************************************************************************
+  // --- Коррекция измеренного шума полосы ---
+  //****************************************************************************************
+  float openingLimit(int mode, int band) const {
+    return threshold[mode][band] * gainFactors[6 + correctionDb[band] / 3];
   }
+
   //****************************************************************************************
-  // --- Высота полосы на основном экране и при замере шума ---
+  // --- Усиление и пересчёт диапазона полосы в шкалу 0…255 ---
   //****************************************************************************************
-  uint8_t bandLevel(int band, float db) const {
-    // При усилении 0 дБ отсчитываем от −48 дБFS до верхней границы полосы.
-    const float span = spanDb[band];
-    const float h = constrain(db + gainDb[band] + 48, 0.f, span);
-    return lroundf(h * (255.f / span));
+  float bandScale(int band) const {
+    return gainFactors[6 + gainDb[band] / 3] * 255.f / upperLimit[rangeStep[band]];
   }
 };
-static_assert(sizeof(AudioSettings) == 72 && offsetof(AudioSettings, rmsKey) == 9);
-static_assert(offsetof(AudioSettings, threshold) == 10 && offsetof(AudioSettings, rmsNoise) == 42);
-static_assert(offsetof(AudioSettings, bandsKey) == 44 && offsetof(AudioSettings, correctionDb) == 64);
+static_assert(sizeof(AudioSettings) == 100);
 constexpr int releaseMs[] = {0, 80, 160, 320, 640, 960};
 
 //****************************************************************************************
@@ -89,15 +100,19 @@ static bool needEnergy;
 //****************************************************************************************
 // --- Общая громкость RMS до частотного анализа ---
 //****************************************************************************************
-#define RMS_NOISE_CORRECTION_DB 12 // Запас над измеренным шумом, дБ.
-#define RMS_GAIN_DB              0 // Усиление после шумопорога, дБ.
-#define RMS_RANGE_DB            30 // Ширина шкалы от −48 дБFS, дБ.
-static_assert(RMS_RANGE_DB > 0);
+#define RMS_NOISE_CORRECTION_DB 3 // 0…24 дБ, шаг 3 дБ.
+#define RMS_GAIN_DB             0 // −18…+18 дБ, шаг 3 дБ.
+#define RMS_RANGE_ADC         600 // Верхняя граница после усиления, ед. АЦП, больше нуля.
+static_assert(RMS_RANGE_ADC > 0);
+static_assert(RMS_GAIN_DB >= -18 && RMS_GAIN_DB <= 18 && RMS_GAIN_DB % 3 == 0);
+static_assert(RMS_NOISE_CORRECTION_DB >= 0 && RMS_NOISE_CORRECTION_DB <= 24 &&
+              RMS_NOISE_CORRECTION_DB % 3 == 0);
+constexpr float rmsScale = gainFactors[6 + RMS_GAIN_DB / 3] * 255.f / RMS_RANGE_ADC;
 static bool needRms;
-static float rmsDb, heldRmsDb;
+static float rmsValue, heldRms;
 
 //****************************************************************************************
-// --- Расчёт пика и энергии полосы в дБFS ---
+// --- Расчёт пика и энергии полосы в единицах АЦП ---
 //****************************************************************************************
 // Из комплексных бинов FFT берём мощность Re² + Im². Бин 0 пропускаем.
 // Нормируем максимум и сумму один раз на полосу.
@@ -115,8 +130,8 @@ static void measureBands() {
       if constexpr (peak) maxPower = fmaxf(maxPower, power);
       if constexpr (energy) sumPower += power;
     }
-    if constexpr (peak) currentMusic.peak[b] = 10*log10f(fmaxf(maxPower * powerScale, 1e-12f));
-    if constexpr (energy) currentMusic.energy[b] = 10*log10f(fmaxf(sumPower * powerScale / 1.5f, 1e-12f));
+    if constexpr (peak) currentMusic.peak[b] = sqrtf(maxPower * powerScale);
+    if constexpr (energy) currentMusic.energy[b] = sqrtf(sumPower * powerScale / 1.5f);
   }
 }
 
@@ -133,34 +148,45 @@ static void measureMusic() {
 // --- Калибровка и фильтрация фонового шума ---
 //****************************************************************************************
 // Собираем по 150 значений для каждой полосы в обоих режимах.
-// Храним уровни в десятых долях дБFS вне стека задачи.
+// Храним дробные амплитуды вне стека задачи. За 6 с получаем 150 максимумов по 40 мс.
 struct MusicGate {
   static constexpr int count = 150;
-  int16_t noise[2][8][count];
-  int16_t rmsNoise[count];
-  bool rmsOpen = false;
-  bool opened[2][8];
-  bool enabled = false;
+  float noise[2][8][count];
+  float rmsNoise[count];
+  float limit[2][8], rmsLimit, scale[8];
+
+  //****************************************************************************************
+  // --- Подготовка порогов и коэффициентов при настройке и после замера ---
+  //****************************************************************************************
+  void prepare() {
+    const bool filter = audio.enabled && audio.calibrated;
+    rmsLimit = filter ? audio.rmsNoise * gainFactors[6 + RMS_NOISE_CORRECTION_DB / 3] : 0.f;
+    for (int i = 0; i < 8; ++i) {
+      scale[i] = audio.bandScale(i);
+      for (int m = 0; m < 2; ++m)
+        limit[m][i] = filter ? audio.openingLimit(m, i) : 0.f;
+    }
+  }
+
   int collected = 0;
 
   //****************************************************************************************
   // --- Запись уровней шума и расчёт порогов ---
   //****************************************************************************************
   void learn(const MusicFrame &frame, float rms) {
-    rmsNoise[collected] = lroundf(10 * rms);
+    rmsNoise[collected] = rms;
     for (int b = 0; b < 8; ++b) {
-      noise[0][b][collected] = lroundf(10*frame.peak[b]);
-      noise[1][b][collected] = lroundf(10*frame.energy[b]);
+      noise[0][b][collected] = frame.peak[b];
+      noise[1][b][collected] = frame.energy[b];
     }
     if (++collected != count) return;
     std::sort(rmsNoise, rmsNoise + count);
     audio.rmsNoise = rmsNoise[142];
-    audio.rmsKey = RMS_KEY;
     for (int m = 0; m < 2; ++m) {
       for (int b = 0; b < 8; ++b) {
         auto values = noise[m][b];
         std::sort(values, values+count);
-        // 143-е из 150 значений — 95-й процентиль. Запас учитываем при открытии полосы.
+        // 143-е из 150 значений — 95-й процентиль. Запас учитываем при подготовке порогов.
         audio.threshold[m][b] = values[142];
       }
     }
@@ -169,27 +195,8 @@ struct MusicGate {
   //****************************************************************************************
   // --- Проверяем общий шум до усиления и переводим RMS в шкалу 0–255 ---
   //****************************************************************************************
-  uint8_t rmsLevel(float db) {
-    if (enabled) {
-      // После обновления со старой записи ждём первого замера общего шума.
-      if (audio.rmsKey != RMS_KEY) return 0;
-      const int limit = audio.rmsNoise + 10 * RMS_NOISE_CORRECTION_DB - (rmsOpen ? 30 : 0);
-      rmsOpen = lroundf(db * 10) >= limit;
-      if (!rmsOpen) return 0;
-    }
-    const float h = constrain(db + RMS_GAIN_DB + 48.f, 0.f, float(RMS_RANGE_DB));
-    return lroundf(h * (255.f / RMS_RANGE_DB));
-  }
-
-  //****************************************************************************************
-  // --- Проверка уровня полосы с гистерезисом 3 дБ ---
-  //****************************************************************************************
-  bool pass(int m, int b, float db) {
-    if (!enabled) return true;
-    // Закрываем на 3 дБ ниже порога открытия, чтобы не было дрожания.
-    const int limit = audio.openingLimit(m, b) - (opened[m][b] ? 30 : 0);
-    opened[m][b] = lroundf(db*10) >= limit;
-    return opened[m][b];
+  uint8_t rmsLevel(float value) const {
+    return outputLevel(fmaxf(0.f, value - rmsLimit) * rmsScale);
   }
 };
 
@@ -203,9 +210,6 @@ static uint8_t rebase;  // По одному биту на полосу, от м
 // --- Включение и отключение шумоподавления ---
 //****************************************************************************************
 static void restartScale() {
-  gate.rmsOpen = false;
-  // Обе шкалы начинаем с полного порога без гистерезиса.
-  memset(gate.opened, 0, sizeof(gate.opened));
   rebase = 0xFF;
 }
 
@@ -244,7 +248,6 @@ static void check(esp_err_t err, const char *where) {
 // --- Настройка АЦП, DMA и окна Ханна ---
 //****************************************************************************************
 static void initAudio() {
-  gate.enabled = audio.enabled;
   ready = xQueueCreate(DEPTH, sizeof(uint32_t));
   check(ready ? ESP_OK : ESP_ERR_NO_MEM, "queue");
   check(dsps_fft2r_init_fc32(nullptr, N), "FFT init");
@@ -254,7 +257,7 @@ static void initAudio() {
     weights += hann[i];
   }
   // Учитываем односторонний спектр, сумму окна Ханна и амплитуду АЦП 2048.
-  const float scale = 2.0f / (weights * 2048.0f);
+  const float scale = 2.0f / weights;
   powerScale = scale * scale;
 
   // В Arduino-ESP32 4.0.0 формат данных DMA задаёт драйвер АЦП.
@@ -291,9 +294,8 @@ static void prepareSpectrum(float mean) {
     fft[2*i] = sample * hann[i];
     fft[2*i+1] = 0;
   }
-  // Для RMS в дБFS берём логарифм средней мощности относительно 2048².
-  if constexpr (measureRms)
-    rmsDb = 10.f * log10f(fmaxf(power / (N * 2048.f * 2048.f), 1e-12f));
+  // Берём среднюю мощность до окна Ханна и возвращаемся к амплитуде в единицах АЦП.
+  if constexpr (measureRms) rmsValue = sqrtf(power / N);
 }
 
 //****************************************************************************************
@@ -381,12 +383,10 @@ static bool nextBlock() {
 }
 
 //****************************************************************************************
-// --- Сброс уровней, истории атак и состояния шумопорога ---
+// --- Сброс истории атак ---
 //****************************************************************************************
 static void resetLevels() {
-  gate.rmsOpen = false;
   memset(previous, 0, sizeof(previous));
-  memset(gate.opened, 0, sizeof(gate.opened));
 }
 
 //****************************************************************************************
@@ -396,7 +396,7 @@ static void resetLevels() {
 // Обновляем пороги после 150 таких замеров.
 static bool learnBlock() {
   if (!musicSteps) heldMusic = currentMusic;
-  heldRmsDb = musicSteps ? fmaxf(heldRmsDb, rmsDb) : rmsDb;
+  heldRms = musicSteps ? fmaxf(heldRms, rmsValue) : rmsValue;
   for (int b = 0; b < 8; ++b) {
     heldMusic.peak[b] = fmaxf(heldMusic.peak[b], currentMusic.peak[b]);
     heldMusic.energy[b] = fmaxf(heldMusic.energy[b], currentMusic.energy[b]);
@@ -404,10 +404,10 @@ static bool learnBlock() {
 
   if (++musicSteps < 10) return false;
   musicSteps = 0;
-  gate.learn(heldMusic, heldRmsDb);
+  gate.learn(heldMusic, heldRms);
   if (gate.collected < MusicGate::count) return false;
   audio.enabled = audio.calibrated = 1;
-  gate.enabled = true;
+  gate.prepare();
   learning = false;
   resetLevels();
   // Первый уровень после калибровки запоминаем без срабатывания по пику.
@@ -427,15 +427,15 @@ struct AudioLevels {
 //****************************************************************************************
 // --- Проверяем порог пика или энергии до усиления и пересчёта диапазона ---
 //****************************************************************************************
-static uint8_t applySettings(int mode, int band, float db) {
-  return gate.pass(mode, band, db) ? audio.bandLevel(band, db) : 0;
+static uint8_t applySettings(int mode, int band, float value) {
+  return outputLevel(fmaxf(0.f, value - gate.limit[mode][band]) * gate.scale[band]);
 }
 
 //****************************************************************************************
 // --- Рассчитываем уровни для ленты и OLED, отслеживаем рост пика ---
 //****************************************************************************************
 static void update(AudioLevels &levels, bool *peaks) {
-  if (needRms) levels.rms = gate.rmsLevel(rmsDb);
+  if (needRms) levels.rms = gate.rmsLevel(rmsValue);
   for (int i = 0; i < 8; ++i) {
     levels.peak[i] = applySettings(0, i, currentMusic.peak[i]);
     if (needEnergy) levels.energy[i] = applySettings(1, i, currentMusic.energy[i]);

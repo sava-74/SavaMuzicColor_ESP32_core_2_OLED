@@ -3,6 +3,9 @@
 //****************************************************************************************
 // --- Хранение настроек платы и звука на ядре 0 ---
 //****************************************************************************************
+// В Arduino-ESP32 4.0.0 имя задаёт отдельную область NVS. При возврате на main
+// читаем прежнюю область eeprom, где пороги хранятся в десятых долях дБ.
+static EEPROMClass linearStore("sava_linear");
 // Для сравнения берём значения после загрузки или успешной записи.
 static Settings savedSettings;
 static AudioSettings savedAudio;
@@ -24,10 +27,10 @@ void saveSettings() {
   // Ставим метку, по которой при включении проверяем наличие настроек.
   currentSettings.magic_key = EEPROM_MAGIC_KEY;
   // С адреса 0 пишем настройки платы, с 24 — параметры звука и пороги шума.
-  EEPROM.put(0, currentSettings);
+  linearStore.put(0, currentSettings);
 
-  EEPROM.put(24, audio);
-  dirty = !EEPROM.commit();
+  linearStore.put(24, audio);
+  dirty = !linearStore.commit();
   // После ошибки оставляем запрос на запись до следующего выхода из меню.
   if (dirty) snapshotValid = false;
   else rememberSettings();
@@ -41,7 +44,7 @@ void saveSettings() {
 //****************************************************************************************
 void loadSettings() {
   Settings storedSettings;
-  EEPROM.get(0, storedSettings);
+  linearStore.get(0, storedSettings);
 
   if (storedSettings.magic_key == EEPROM_MAGIC_KEY) {
     currentSettings = storedSettings;
@@ -54,45 +57,19 @@ void loadSettings() {
     if (currentSettings.numLeds < 60 || currentSettings.numLeds > MAX_LEDS) currentSettings.numLeds = 60;
 
     AudioSettings saved;
-    EEPROM.get(24, saved);
-    bool valid = saved.key == audio.key && saved.rate <= 5 && saved.view <= 2 &&
-                 saved.legacyGain >= -18 && saved.legacyGain <= 18 && saved.legacyGain%3 == 0 &&
-                 saved.calibrated <= 1 && saved.enabled <= saved.calibrated;
+    linearStore.get(24, saved);
+    bool valid = saved.key == audio.key && saved.rate <= 5 && saved.view >= 1 && saved.view <= 2 &&
+                 saved.calibrated <= 1 && saved.enabled <= saved.calibrated &&
+                 saved.rmsNoise >= 0.f && saved.rmsNoise <= 2048.f;
+    // Проверяем все 17 порогов, включая NaN, и индексы до обращения к таблицам.
     for (auto &row : saved.threshold)
-      for (int v : row) if (v < -1200 || v > 200) valid = false;
-    if (valid) {
-      // Сохраняем калибровку полос, даже если общий шум ещё не измеряли.
-      if (!saved.calibrated || saved.rmsKey != RMS_KEY || saved.rmsNoise < -1200 || saved.rmsNoise > 0) {
-        saved.rmsKey = 0;
-        saved.rmsNoise = 0;
-      }
-      // Для старой настройки 0 выбираем режим «Пик».
-      if (saved.view == 0) saved.view = 1;
-      // В старой записи байты 88…95 свободны, а в порогах уже учтены 3 дБ.
-      // Вычитаем их при чтении, чтобы повторно не прибавлять к измеренному фону.
-      bool fixedMargin = true;
-      for (auto v : saved.correctionDb) fixedMargin &= v == 0xFF;
-      if (fixedMargin && saved.calibrated)
-        for (auto &row : saved.threshold)
-          for (auto &v : row) v = std::max(-1200, v - 30);
-
-      // Если записи восьми полос ещё нет, повторяем прежнее усиление на каждой.
-      // Сохраняем исходную шкалу 47 дБ, чтобы после обновления яркость не прыгнула.
-      const bool oldFormat = saved.bandsKey != audio.bandsKey;
-      for (int i = 0; i < NUM_BANDS; ++i) {
-        const int margin = saved.correctionDb[i];
-        // У старой калибровки оставляем прежний запас, чтобы сохранить порог открытия.
-        if (fixedMargin && saved.calibrated) saved.correctionDb[i] = 3;
-        else if (margin > 24 || margin % 3) saved.correctionDb[i] = audio.correctionDb[i];
-        const int gain = saved.gainDb[i], span = saved.spanDb[i];
-        if (oldFormat || gain < -18 || gain > 18 || gain % 3)
-          saved.gainDb[i] = saved.legacyGain;
-        if (oldFormat || span < 12 || span > 48 || (span != 47 && span % 3))
-          saved.spanDb[i] = 47;
-      }
-      saved.bandsKey = audio.bandsKey;
-      audio = saved;
+      for (float v : row) if (!(v >= 0.f && v <= 4096.f)) valid = false;
+    for (int i = 0; i < NUM_BANDS; ++i) {
+      const int gain = saved.gainDb[i], margin = saved.correctionDb[i];
+      if (gain < -18 || gain > 18 || gain % 3 || margin > 24 || margin % 3 ||
+          saved.rangeStep[i] > 12) valid = false;
     }
+    if (valid) audio = saved;
     // Старый индекс оставляем ленте. В первый раз берём тот же спад для OLED.
     // При чтении новой записи проверяем метку и допустимые значения времени.
     bool knownTime = currentSettings.oledDecayMs == 960;

@@ -49,7 +49,7 @@ SavaGFX_OLED gfx(&oled);                                   // Восемь ст�
 #define LED_PIN 14                                         // GPIO14, данные на оба выхода ленты
 #define NUM_BANDS 8                                        // количество каналов
 
-#define EEPROM_SIZE 96                                      // Настройки платы с адреса 0, параметры звука с адреса 24
+#define EEPROM_SIZE 124                                     // Настройки платы с адреса 0, параметры звука с адреса 24
 #define EEPROM_MAGIC_KEY 0x1A2E                             // Метка сохранённых настроек платы
 constexpr uint16_t MAX_LEDS = 600;                          // Предельная длина одной ленты, пикселей
 static uint16_t NUM_LEDS = 60;                              // Количество светодиодов на одном плече
@@ -159,7 +159,7 @@ struct Command {
 };
 struct Spectrum {
   uint8_t levels[NUM_BANDS]; // Максимумы за 40 мс, диапазон 0…255.
-  int16_t noise[2][NUM_BANDS]; // Пик и энергия до фильтрации, десятые доли дБFS.
+  float noise[2][NUM_BANDS]; // Пик и энергия до фильтрации, ед. АЦП.
   bool idle;
   int progress;              // Число накопленных кадров фона из 150.
 };
