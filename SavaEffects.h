@@ -95,10 +95,12 @@ static uint8_t maxBandLevel(const BandData* bands) {
 #define BEAT_THRESHOLD  25         // Минимальный рост над средним, 1–255.
 #define BEAT_MIN_LEVEL  40         // Минимальный уровень энергии, 0–255.
 #define BEAT_PAUSE_MS   120        // Пауза между ударами, 0–65535 мс, округляем вверх до шага анализа.
+#define STROBE_FLASH_ENABLED 0 // 0 — только фон, 1 — фон с белыми вспышками.
 #define STROBE_FLASH_MS 40  // Белая вспышка, мс. Отсчитываем от первого белого кадра.
 #define STROBE_DECAY_MS 160 // Полный спад фона, мс. Шаг 4 мс, 0 отключает спад.
 #define STROBE_BASE_PERCENT 100 // Доля пикового уровня для яркости фона, 0–100%.
 #define STROBE_THRESHOLD    0   // Порог пика после спада, 0–255. До порога оставляем яркость из меню.
+static_assert(STROBE_FLASH_ENABLED == 0 || STROBE_FLASH_ENABLED == 1);
 static_assert(STROBE_FLASH_MS > 0 && STROBE_DECAY_MS >= 0);
 static_assert(STROBE_BASE_PERCENT >= 0 && STROBE_BASE_PERCENT <= 100);
 static_assert(STROBE_THRESHOLD >= 0 && STROBE_THRESHOLD <= 255);
@@ -125,7 +127,7 @@ void effect_Stroboscope(const BandData* band_data) {
     flashStarted = now;
     flashActive = true;
   }
-  if (flashActive && now - flashStarted < STROBE_FLASH_MS) {
+  if (STROBE_FLASH_ENABLED && flashActive && now - flashStarted < STROBE_FLASH_MS) {
     strip.fill(WHITE);
     return;
   }
