@@ -49,8 +49,8 @@ struct EffectDecay {
   uint8_t maximum[NUM_BANDS];
   float drop;
 };
-static EffectDecay colorBase, colorAccent, vuDecay, idleDecay;
-static EffectDecay* const envelopes[] = {&colorBase, &colorAccent, &vuDecay, &idleDecay};
+static EffectDecay colorBase, colorAccent, flashBackgroundDecay, vuDecay, idleDecay;
+static EffectDecay* const envelopes[] = {&colorBase, &colorAccent, &flashBackgroundDecay, &vuDecay, &idleDecay};
 
 #include "SavaEffects.h"
 
@@ -79,12 +79,13 @@ static void accumulateLevel(EffectDecay &env, int i, uint8_t value) {
 // --- Накопление уровней до готовности RMT ---
 //****************************************************************************************
 static void accumulateEffects(const Analyzer::AudioLevels &levels, const bool *peaks, BandData *bands,
-                              bool colorActive) {
+                              bool colorActive, bool strobeActive) {
   const auto *raw = levels.peak;
   for (int i = 0; i < NUM_BANDS; ++i) {
     // Короткий удар сохраняем до отправки кадра, даже если он занял одну порцию DMA.
     bands[i].isNewPeak |= peaks[i];
     bands[i].attack = std::max(bands[i].attack, raw[i]);
+    if (strobeActive) accumulateLevel(flashBackgroundDecay, i, raw[i]);
     accumulateLevel(vuDecay, i, raw[i]);
     accumulateLevel(idleDecay, i, raw[i]);
     if (colorActive) {
@@ -253,12 +254,6 @@ static inline __attribute__((always_inline)) void loopCore1() {
     strobeBeat.resetBeat();
   }
   wasStrobeActive = strobeActive;
-  const bool needRms = strobeActive && backgr_colors[ledSettings.backgroundColor] != BLACK;
-  if (Analyzer::needRms && !needRms) {
-    Analyzer::gate.rmsOpen = false;
-    strobeLevel = 0;
-  }
-  Analyzer::needRms = needRms;
   const bool needEnergy = colorActive || strobeActive || Analyzer::audio.view == 2;
   if (Analyzer::needEnergy && !needEnergy) {
     auto &energy = Analyzer::gate.opened[1];
@@ -282,13 +277,12 @@ static inline __attribute__((always_inline)) void loopCore1() {
     bool peaks[NUM_BANDS];
     Analyzer::update(levels, peaks);
     if (strobeActive) strobeBeat.updateBeat(levels.energy);
-    if (needRms) updateStrobeBackground(levels.rms);
     const auto *screen = Analyzer::audio.view == 2 ? levels.energy : levels.peak;
     // Для дисплея выбираем максимумы за 40 мс прямо из FFT после шумопорога
     // и усиления. Спад каждого столбика рассчитываем на ядре 0 в SavaGFX_OLED.
     for (int i = 0; i < NUM_BANDS; ++i)
       frame.levels[i] = std::max(frame.levels[i], screen[i]);
-    accumulateEffects(levels, peaks, band_data_copy, colorActive);
+    accumulateEffects(levels, peaks, band_data_copy, colorActive, strobeActive);
   }
 #if SAVA_PERF
   Perf::levelsDone(calibrationBlock);
@@ -332,7 +326,8 @@ static inline __attribute__((always_inline)) void loopCore1() {
   bool soundPresent = (totalLevelForIdleCheck > IDLE_LEVEL_THRESHOLD);
 
   // У искр и звёзд своё движение и гашение. Для них достаточно атаки и признака пика.
-  const EffectDecay *selected = effect_to_draw == 2 ? &vuDecay : nullptr;
+  const EffectDecay *selected = effect_to_draw == 1 ? &flashBackgroundDecay :
+                                effect_to_draw == 2 ? &vuDecay : nullptr;
   for (int i = 0; i < NUM_BANDS; ++i)
     band_data_copy[i].level = selected ? selected->maximum[i] : band_data_copy[i].attack;
 
@@ -354,7 +349,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
           ColorMuzik();
         break;
         case 1:
-          effect_Stroboscope();
+          effect_Stroboscope(band_data_copy);
         break;
         case 2:
           effect_VuMeter_Gradient(band_data_copy);
