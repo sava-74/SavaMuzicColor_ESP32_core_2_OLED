@@ -1,32 +1,6 @@
 #pragma once
 
 //****************************************************************************************
-// --- Искры для эффекта «Танцы плюс» ---
-//****************************************************************************************
-#define N_SPARKS 30                                           // Максимальное число искр на ленте
-
-struct Spark {
-  bool active;                                                // Активна ли искра?
-  float speed;                                                // Скорость искры, пикселей за кадр
-  int age;                                                    // Возраст в кадрах
-  uint32_t color;                                             // Цвет искры
-};
-
-Spark sparks[N_SPARKS];                                       // Состояние искр
-
-// Базовая скорость "искры" в пикселях за кадр, в зависимости от канала (частоты)
-const float base_speed_by_channel[NUM_BANDS] = {
-  0.08f,  // Канал 0 (бас) - медленные
-  0.10f,
-  0.12f,
-  0.16f,  // Канал 3 (середина)
-  0.18f,
-  0.20f,
-  0.22f,
-  0.24f   // Канал 7 (верх) - быстрые
-};
-
-//****************************************************************************************
 // --- Звёзды на ленте ---
 //****************************************************************************************
 #define MAX_STARS 40                                          // Максимальное число звёзд на ленте
@@ -241,58 +215,116 @@ void effect_VuMeter_Gradient() {
 }
 
 //****************************************************************************************
-// --- Зажигаем искры при появлении пика ---
+// --- Настройки эффекта «Живые искры» ---
 //****************************************************************************************
-void spawnSparks(BandData* band_data) {
+#define N_SPARKS 30             // Число одновременно летящих пар, 1…300.
+#define SPARK_MIN_LEVEL 80      // Минимальный пик канала, 0…255.
+#define SPARK_MIN_RISE 30       // Минимальный прирост пика за 4 мс, 1…255.
+#define SPARK_TAIL 3            // Длина хвоста, 0…30 пикселей. При 0 хвост отключаем.
+#define SPARK_SPEED_BONUS 25    // Прибавка к скорости при максимальном пике, 0…255 пикселей/с.
+// Скорости каналов 1…8, 1…255 пикселей/с. Бас движется медленнее высоких частот.
+constexpr uint8_t sparkSpeed[NUM_BANDS] = {20, 25, 30, 40, 45, 50, 55, 60};
+static_assert(N_SPARKS >= 1 && N_SPARKS <= 300);
+static_assert(SPARK_MIN_LEVEL >= 0 && SPARK_MIN_LEVEL <= 255);
+static_assert(SPARK_MIN_RISE >= 1 && SPARK_MIN_RISE <= 255);
+static_assert(SPARK_TAIL >= 0 && SPARK_TAIL <= 30);
+static_assert(SPARK_SPEED_BONUS >= 0 && SPARK_SPEED_BONUS <= 255);
 
-  const uint8_t SPAWN_THRESHOLD = 15;
+//****************************************************************************************
+// --- Состояние пар искр и пиков восьми каналов ---
+//****************************************************************************************
+struct Spark {
+  uint32_t started;
+  uint16_t speed;
+  uint8_t band;
+  uint8_t level; // При нуле место свободно.
+};
+static Spark sparks[N_SPARKS];
+static uint8_t sparkPrevious[NUM_BANDS], sparkPending[NUM_BANDS];
+static bool sparksRunning;
+static int sparkLeft, sparkRight, sparkRadius;
 
-  for (int i = 0; i < NUM_BANDS; i++) {
-    if (band_data[i].isNewPeak && band_data[i].attack > SPAWN_THRESHOLD) {
-      for (int j = 0; j < N_SPARKS; j++) {
-        if (!sparks[j].active) {
+//****************************************************************************************
+// --- Инициализация эффекта «Живые искры» по длине ленты ---
+//****************************************************************************************
+static void setupSparkGeometry(int count) {
+  // При нечётной длине обе искры начинаем с общего центрального пикселя.
+  sparkLeft = (count - 1) / 2;
+  sparkRight = count / 2;
+  sparkRadius = sparkLeft;
+}
 
-          sparks[j].active = true;
-          sparks[j].age = 0;
-          sparks[j].color = channel_colors[i];
+//****************************************************************************************
+// --- Сброс искр при выходе из эффекта и перезапуске анализа ---
+//****************************************************************************************
+static void resetSparks() {
+  memset(sparks, 0, sizeof(sparks));
+  memset(sparkPending, 0, sizeof(sparkPending));
+  sparksRunning = false;
+}
 
-          // К скорости канала прибавляем до 0,1 пикселя за кадр в зависимости от силы удара.
-          uint8_t magnitude = constrain(band_data[i].attack,127,255);
-          float base_speed = base_speed_by_channel[i];
-          float speed_bonus = (magnitude / 255.0f) * 0.1f;
-          sparks[j].speed = base_speed + speed_bonus;
-
-          break;
-        }
-      }
+//****************************************************************************************
+// --- Отбор пиков для искр каждые 4 мс ---
+//****************************************************************************************
+static void collectSparkPeaks(const uint8_t *peak, uint8_t rebase) {
+  for (int i = 0; i < NUM_BANDS; ++i) {
+    // После смены масштаба запоминаем первый уровень без запуска искры.
+    if (!sparksRunning || (rebase & (1u << i))) sparkPending[i] = 0;
+    else if (peak[i] >= SPARK_MIN_LEVEL && peak[i] - sparkPrevious[i] >= SPARK_MIN_RISE) {
+      // Пока RMT занят, сохраняем самый сильный подходящий пик каждой полосы.
+      sparkPending[i] = std::max(sparkPending[i], peak[i]);
     }
+    sparkPrevious[i] = peak[i];
+  }
+  sparksRunning = true;
+}
+
+//****************************************************************************************
+// --- Запуск пар искр по пикам каналов перед отправкой кадра ---
+//****************************************************************************************
+static void spawnSparks(uint32_t now) {
+  int slot = 0;
+  for (int i = 0; i < NUM_BANDS; ++i) {
+    const uint8_t level = sparkPending[i];
+    if (!level) continue;
+    sparkPending[i] = 0;
+    while (slot < N_SPARKS && sparks[slot].level) ++slot;
+    if (slot == N_SPARKS) continue;
+    Spark &s = sparks[slot++];
+    s.started = now;
+    s.band = i;
+    s.level = level;
+    s.speed = sparkSpeed[i] + (level * SPARK_SPEED_BONUS + 127) / 255;
   }
 }
 
 //****************************************************************************************
-// --- Эффект «Танцы плюс». Разводим искры от центра к краям ---
+// --- Живые искры с затухающим хвостом от центра к краям ---
 //****************************************************************************************
-void effect_DanceParty() {
-
-  for (int i = 0; i < N_SPARKS; i++) {
-    if (sparks[i].active) {
-
-      sparks[i].age++;
-
-      // Расстояние от центра в пикселях.
-      int pos = (int)(sparks[i].age * sparks[i].speed);
-
-      // К краям ленты уменьшаем яркость от 255 до 30.
-
-      // Рисуем искры симметрично от центра.
-      int center = NUM_LEDS / 2;
-      if (center + pos < NUM_LEDS) strip.setPixelColor(center + pos, sparks[i].color, map(pos, 0, NUM_LEDS / 2, 255, 30));
-      if (center - 1 - pos >= 0) strip.setPixelColor(center - 1 - pos, sparks[i].color, map(pos, 0, NUM_LEDS / 2, 255, 30));
-
-      // У края ленты освобождаем место для новой искры.
-      if ((center + pos) >= NUM_LEDS) {
-        sparks[i].active = false;
-      }
+static void effectSparks() {
+  const uint32_t now = millis();
+  spawnSparks(now);
+  // При пересечении оставляем более яркую искру. Хвост не перекрывает яркую точку.
+  static uint8_t brightest[(MAX_LEDS + 1) / 2];
+  memset(brightest, 0, sparkRadius + 1);
+  for (auto &s : sparks) {
+    if (!s.level) continue;
+    // Отсчитываем путь по времени, чтобы скорость не зависела от частоты кадров.
+    const int pos = (now - s.started) * s.speed / 1000;
+    if (pos > sparkRadius + SPARK_TAIL) {
+      s.level = 0;
+      continue;
+    }
+    for (int t = 0; t <= SPARK_TAIL && t <= pos; ++t) {
+      const int distance = pos - t;
+      if (distance > sparkRadius) continue;
+      // К краю оставляем около 12 % начальной яркости. Хвост гасим по длине.
+      const int fade = 255 - 225 * distance / sparkRadius;
+      const uint8_t light = s.level * fade * (SPARK_TAIL + 1 - t) / (255 * (SPARK_TAIL + 1));
+      if (light <= brightest[distance]) continue;
+      brightest[distance] = light;
+      strip.setPixelColor(sparkLeft - distance, channel_colors[s.band], light);
+      strip.setPixelColor(sparkRight + distance, channel_colors[s.band], light);
     }
   }
 }
