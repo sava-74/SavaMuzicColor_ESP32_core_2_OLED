@@ -89,9 +89,17 @@ static uint8_t maxBandLevel(const BandData* bands) {
 //****************************************************************************************
 // --- Настройки стробоскопа ---
 //****************************************************************************************
+// Справа налево выбираем каналы 1–8. Например, 0b00000101 — первый и третий.
+#define BEAT_CHANNELS   0b00000111 // Маска 1–255, сейчас слушаем первые три канала.
+#define BEAT_HISTORY_MS 100        // История за 4–2000 мс, шаг 4 мс.
+#define BEAT_THRESHOLD  25         // Минимальный рост над средним, 1–255.
+#define BEAT_MIN_LEVEL  40         // Минимальный уровень энергии, 0–255.
+#define BEAT_PAUSE_MS   120        // Пауза между ударами, 0–65535 мс, округляем вверх до шага анализа.
 #define STROBE_FLASH_MS 40  // Белая вспышка, мс. Отсчитываем от первого белого кадра.
 #define STROBE_DECAY_MS 160 // Полный спад яркости фона, мс. Шаг анализа 4 мс.
 static_assert(STROBE_FLASH_MS > 0 && STROBE_DECAY_MS > 0);
+static Analyzer::BeatDetector<BEAT_CHANNELS, BEAT_HISTORY_MS, BEAT_THRESHOLD,
+                              BEAT_MIN_LEVEL, BEAT_PAUSE_MS> strobeBeat;
 static uint32_t flashStarted;
 static bool flashActive;
 
@@ -109,7 +117,7 @@ static void resetStrobe() {
 //****************************************************************************************
 void effect_Stroboscope(const BandData* band_data) {
   const uint32_t now = millis();
-  if (Analyzer::getBeat()) {
+  if (strobeBeat.getBeat()) {
     flashStarted = now;
     flashActive = true;
   }

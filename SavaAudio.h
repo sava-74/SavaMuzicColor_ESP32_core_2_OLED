@@ -390,69 +390,63 @@ static void update(AudioLevels &levels, bool *peaks) {
   rebase = 0;
 }
 //****************************************************************************************
-// --- Настройки детектора удара ---
+// --- Детектор удара по энергии выбранных полос ---
 //****************************************************************************************
-// Справа налево выбираем каналы 1–8. Например, 0b00000101 — первый и третий.
-#define BEAT_CHANNELS   0b00000111 // Маска 1–255, сейчас слушаем первые три канала.
-#define BEAT_HISTORY_MS 100        // История за 4–2000 мс, шаг 4 мс.
-#define BEAT_THRESHOLD  25         // Минимальный рост над средним, 1–255.
-#define BEAT_MIN_LEVEL  40         // Минимальный уровень энергии, 0–255.
-#define BEAT_PAUSE_MS   120        // Пауза между ударами, 0–65535 мс, округляем вверх до шага анализа.
-
 constexpr int beatStepMs = HOP * 1000 / FS;
-constexpr int beatWindow = BEAT_HISTORY_MS / beatStepMs;
-constexpr int beatBands = __builtin_popcount(BEAT_CHANNELS);
-static_assert(BEAT_CHANNELS > 0 && BEAT_CHANNELS <= 255);
-static_assert(beatWindow > 0 && BEAT_HISTORY_MS <= 2000 && BEAT_HISTORY_MS % beatStepMs == 0);
-static_assert(BEAT_THRESHOLD > 0 && BEAT_THRESHOLD <= 255);
-static_assert(BEAT_MIN_LEVEL >= 0 && BEAT_MIN_LEVEL <= 255);
-static_assert(BEAT_PAUSE_MS >= 0 && BEAT_PAUSE_MS <= 65535);
+template<int channels, int historyMs, int threshold, int minimum, int pauseMs>
+struct BeatDetector {
+  static constexpr int beatWindow = historyMs / beatStepMs;
+  static constexpr int beatBands = __builtin_popcount(channels);
+  static_assert(channels > 0 && channels <= 255);
+  static_assert(beatWindow > 0 && historyMs <= 2000 && historyMs % beatStepMs == 0);
+  static_assert(threshold > 0 && threshold <= 255);
+  static_assert(minimum >= 0 && minimum <= 255);
+  static_assert(pauseMs >= 0 && pauseMs <= 65535);
 
-static struct {
   uint8_t history[beatWindow];
   int sum, index, count, pause;
-  bool above, pending;
-} beat;
+  bool wasAbove, pending;
 
-//****************************************************************************************
-// --- Начинаем замер заново при смене эффекта или шкалы ---
-//****************************************************************************************
-static void resetBeat() {
-  beat = {};
-}
-
-//****************************************************************************************
-// --- Определяем удар по энергии выбранных полос за очередные 4 мс ---
-//****************************************************************************************
-static void updateBeat(const uint8_t *energy) {
-  int total = 0;
-  for (int i = 0; i < 8; ++i)
-    if (BEAT_CHANNELS & (1u << i)) total += energy[i];
-  const int level = (total + beatBands / 2) / beatBands;
-  if (beat.pause) --beat.pause;
-  // Сравниваем с предыдущим окном до добавления текущего уровня.
-  if (beat.count == beatWindow) {
-    const bool above = level >= BEAT_MIN_LEVEL &&
-                       (level - BEAT_THRESHOLD) * beatWindow >= beat.sum;
-    if (above && !beat.above && !beat.pause) {
-      beat.pending = true;
-      beat.pause = (BEAT_PAUSE_MS + beatStepMs - 1) / beatStepMs;
-    }
-    beat.above = above;
-  } else {
-    ++beat.count;
+  //****************************************************************************************
+  // --- Начинаем замер заново при смене эффекта или шкалы ---
+  //****************************************************************************************
+  void resetBeat() {
+    *this = {};
   }
-  beat.sum += level - beat.history[beat.index];
-  beat.history[beat.index] = level;
-  if (++beat.index == beatWindow) beat.index = 0;
-}
 
-//****************************************************************************************
-// --- Сохраняем удар до готовности ленты и выдаём его один раз ---
-//****************************************************************************************
-static bool getBeat() {
-  const bool pending = beat.pending;
-  beat.pending = false;
-  return pending;
-}
+  //****************************************************************************************
+  // --- Определяем удар по энергии выбранных полос за очередные 4 мс ---
+  //****************************************************************************************
+  void updateBeat(const uint8_t *energy) {
+    int total = 0;
+    for (int i = 0; i < 8; ++i)
+      if (channels & (1u << i)) total += energy[i];
+    const int level = (total + beatBands / 2) / beatBands;
+    if (pause) --pause;
+    // Сравниваем с предыдущим окном до добавления текущего уровня.
+    if (count == beatWindow) {
+      const bool above = level >= minimum &&
+                         (level - threshold) * beatWindow >= sum;
+      if (above && !wasAbove && !pause) {
+        pending = true;
+        pause = (pauseMs + beatStepMs - 1) / beatStepMs;
+      }
+      wasAbove = above;
+    } else {
+      ++count;
+    }
+    sum += level - history[index];
+    history[index] = level;
+    if (++index == beatWindow) index = 0;
+  }
+
+  //****************************************************************************************
+  // --- Сохраняем удар до готовности ленты и выдаём его один раз ---
+  //****************************************************************************************
+  bool getBeat() {
+    const bool detected = pending;
+    pending = false;
+    return detected;
+  }
+};
 } // namespace Analyzer

@@ -12,19 +12,6 @@ static_assert(ARDUINO_RUNNING_CORE == 1, "Arduino loop must run on core 1");
 static uint8_t backgroundBrightness = 40;
 
 //****************************************************************************************
-// --- Функции эффектов ленты ---
-//****************************************************************************************
-static void setupColorDecay();
-void ColorMuzik();                                          // эффект ЦветМузыка
-static void resetStrobe();
-void effect_Stroboscope(const BandData* band_data);         // эффект Стробоскоп
-void effect_VuMeter_Gradient(BandData* band_data);          // эффект VU-Метр Градиент
-void spawnSparks(BandData* band_data);                      // Создание искр для «Танцы+»
-void effect_DanceParty();                                   // эффект Танцы+
-void spawnStars(BandData* band_data);                       // Создание звёзд
-void effect_Stars();                                        // эффект Звезды
-
-//****************************************************************************************
 // --- Создание очередей и запуск задачи на ядре 0 ---
 //****************************************************************************************
 static inline __attribute__((always_inline)) void setupCore1() {
@@ -64,6 +51,8 @@ struct EffectDecay {
 };
 static EffectDecay colorBase, colorAccent, flashBackgroundDecay, vuDecay, idleDecay;
 static EffectDecay* const envelopes[] = {&colorBase, &colorAccent, &flashBackgroundDecay, &vuDecay, &idleDecay};
+
+#include "SavaEffects.h"
 
 //****************************************************************************************
 // --- Подготовка спада ленты при запуске и сброс при смене шкалы ---
@@ -260,9 +249,9 @@ static inline __attribute__((always_inline)) void loopCore1() {
   static bool wasStrobeActive;
   if (strobeActive != wasStrobeActive) {
     resetStrobe();
-    Analyzer::resetBeat();
+    strobeBeat.resetBeat();
   } else if (strobeActive && (Analyzer::rebase & BEAT_CHANNELS)) {
-    Analyzer::resetBeat();
+    strobeBeat.resetBeat();
   }
   wasStrobeActive = strobeActive;
   const bool needEnergy = colorActive || strobeActive || Analyzer::audio.view == 2;
@@ -287,7 +276,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
     Analyzer::AudioLevels levels;
     bool peaks[NUM_BANDS];
     Analyzer::update(levels, peaks);
-    if (strobeActive) Analyzer::updateBeat(levels.energy);
+    if (strobeActive) strobeBeat.updateBeat(levels.energy);
     const auto *screen = Analyzer::audio.view == 2 ? levels.energy : levels.peak;
     // Для дисплея выбираем максимумы за 40 мс прямо из FFT после шумопорога
     // и усиления. Спад каждого столбика рассчитываем на ядре 0 в SavaGFX_OLED.
@@ -345,7 +334,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
   // После 20 с тишины переходим на кометы.
   FlagIDLE = !idleTimer.TOF(IDLE_TIMEOUT, soundPresent);
   // Пока идут кометы, не переносим удар на следующий кадр стробоскопа.
-  if (FlagIDLE && strobeActive) Analyzer::getBeat();
+  if (FlagIDLE && strobeActive) strobeBeat.getBeat();
   if (previewMode == BEGIN_BRIGHTNESS) {
     // Общую яркость применяем один раз в show(). Цвет и яркость фона не учитываем.
     strip.fill(WHITE);

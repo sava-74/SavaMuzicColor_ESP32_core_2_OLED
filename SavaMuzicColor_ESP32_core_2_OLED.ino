@@ -186,5 +186,3 @@ void setup() {
 void loop() {
   loopCore1();
 }
-
-#include "SavaEffects.h"
