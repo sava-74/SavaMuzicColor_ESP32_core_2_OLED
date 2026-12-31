@@ -61,6 +61,11 @@ void loadSettings() {
     for (auto &row : saved.threshold)
       for (int v : row) if (v < -1200 || v > 200) valid = false;
     if (valid) {
+      // Сохраняем калибровку полос, даже если общий шум ещё не измеряли.
+      if (!saved.calibrated || saved.rmsKey != RMS_KEY || saved.rmsNoise < -1200 || saved.rmsNoise > 0) {
+        saved.rmsKey = 0;
+        saved.rmsNoise = 0;
+      }
       // Для старой настройки 0 выбираем режим «Пик».
       if (saved.view == 0) saved.view = 1;
       // В старой записи байты 88…95 свободны, а в порогах уже учтены 3 дБ.
