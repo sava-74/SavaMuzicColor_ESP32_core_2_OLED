@@ -172,6 +172,11 @@ static void handleCommand(const Command &cmd) {
   if (cmd.type == INIT_DEVICE) {
     Analyzer::initAudio();
     NUM_LEDS = ledSettings.numLeds;
+    //****************************************************************************************
+    // --- Инициализация VU-метра по длине ленты из EEPROM ---
+    //****************************************************************************************
+    setupVuGeometry(NUM_LEDS);
+
     Analyzer::check(strip.begin(NUM_LEDS, LED_PIN) ? ESP_OK : ESP_FAIL, "RMT");
     strip.setGammaCorrection(true);
     strip.clear();

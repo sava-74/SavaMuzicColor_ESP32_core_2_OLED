@@ -160,6 +160,23 @@ static struct {
 } vu;
 
 //****************************************************************************************
+// --- Геометрия шкал VU-метра в пикселях ---
+//****************************************************************************************
+static uint16_t vuHalfSegment;
+static uint16_t vuCenters[VU_REPEATS];
+
+//****************************************************************************************
+// --- Инициализация шкал VU-метра при запуске ---
+//****************************************************************************************
+static void setupVuGeometry(uint16_t numLeds) {
+  // Длину ленты меняем с перезагрузкой, поэтому центры рассчитываем один раз.
+  const int segmentLength = numLeds / VU_REPEATS;
+  vuHalfSegment = segmentLength / 2;
+  for (int r = 0; r < VU_REPEATS; ++r)
+    vuCenters[r] = r * segmentLength + vuHalfSegment;
+}
+
+//****************************************************************************************
 // --- Обновление шкалы и отметки по общей громкости каждые 4 мс ---
 //****************************************************************************************
 static void updateVu(uint8_t rms) {
@@ -186,22 +203,14 @@ static void updateVu(uint8_t rms) {
 //****************************************************************************************
 void effect_VuMeter_Gradient() {
     const uint8_t max_level = vu.maximum;
-    const int segmentLength = NUM_LEDS / VU_REPEATS;
-    if (segmentLength == 0) return;
-    const int halfSegment = segmentLength / 2;
 
     // Переводим уровень 0…255 в длину половины шкалы.
-    int displayLength = map(max_level, 0, 255, 0, halfSegment);
-
-    const int peakLength = map(lroundf(vu.peak), 0, 255, 0, halfSegment);
+    const int displayLength = map(max_level, 0, 255, 0, vuHalfSegment);
+    const int peakLength = map(lroundf(vu.peak), 0, 255, 0, vuHalfSegment);
 
     // Поверх фона рисуем заполненную часть шкалы.
 
-    for (int r = 0; r < VU_REPEATS; r++) {
-        // Находим центр каждого участка ленты.
-        int segmentStart = r * segmentLength;
-        int centerPixel = segmentStart + halfSegment;
-
+    for (const uint16_t centerPixel : vuCenters) {
         // Рисуем правую половину градиента
         strip.rainbowStatic(
             centerPixel,        // Начальный пиксель
