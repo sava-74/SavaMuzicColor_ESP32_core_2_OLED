@@ -91,26 +91,7 @@ static uint8_t maxBandLevel(const BandData* bands) {
 //****************************************************************************************
 void effect_Stroboscope(BandData* band_data) {
 
-    static float bass_history[15] = {0}; // Уровни баса за 15 кадров
-    static int history_index = 0;
-    const float BEAT_THRESHOLD = 2.0f; // Порог (в 2 раза громче среднего)
-
-    // Складываем уровни двух нижних полос до спада.
-    float current_bass_level = band_data[0].attack + band_data[1].attack;
-
-    // Считаем среднее за 15 предыдущих кадров.
-    float average_bass = 0;
-    for (int i = 0; i < 15; i++) {
-        average_bass += bass_history[i];
-    }
-    average_bass /= 15;
-
-    // Заменяем самое старое значение.
-    bass_history[history_index] = current_bass_level;
-    history_index = (history_index + 1) % 15;
-
-    // Вспышка при превышении среднего вдвое и сумме выше 100 из 510.
-    if ((current_bass_level > average_bass * BEAT_THRESHOLD) && (current_bass_level > 100)) {
+    if (Analyzer::getBeat()) {
         strip.fill(WHITE);
         return;
     }

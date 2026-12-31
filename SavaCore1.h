@@ -253,7 +253,12 @@ static inline __attribute__((always_inline)) void loopCore1() {
     colorAccent = {{}, {}, colorAccent.drop};
   }
   wasColorActive = colorActive;
-  const bool needEnergy = colorActive || Analyzer::audio.view == 2;
+  const bool listenBeat = effect_to_draw == 1 && !previewActive && !Analyzer::learning;
+  static bool wasListening;
+  if (listenBeat != wasListening || (listenBeat && (Analyzer::rebase & BEAT_CHANNELS)))
+    Analyzer::resetBeat();
+  wasListening = listenBeat;
+  const bool needEnergy = colorActive || listenBeat || Analyzer::audio.view == 2;
   if (Analyzer::needEnergy && !needEnergy) {
     auto &energy = Analyzer::gate.opened[1];
     memset(energy, 0, sizeof(energy));
@@ -275,6 +280,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
     Analyzer::AudioLevels levels;
     bool peaks[NUM_BANDS];
     Analyzer::update(levels, peaks);
+    if (listenBeat) Analyzer::updateBeat(levels.energy);
     const auto *screen = Analyzer::audio.view == 2 ? levels.energy : levels.peak;
     // Для дисплея выбираем максимумы за 40 мс прямо из FFT после шумопорога
     // и усиления. Спад каждого столбика рассчитываем на ядре 0 в SavaGFX_OLED.
@@ -331,6 +337,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
 
   // После 20 с тишины переходим на кометы.
   FlagIDLE = !idleTimer.TOF(IDLE_TIMEOUT, soundPresent);
+  if (FlagIDLE && listenBeat) Analyzer::getBeat();
   if (previewMode == BEGIN_BRIGHTNESS) {
     // Общую яркость применяем один раз в show(). Цвет и яркость фона не учитываем.
     strip.fill(WHITE);
