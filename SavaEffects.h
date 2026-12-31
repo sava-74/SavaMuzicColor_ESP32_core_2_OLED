@@ -77,16 +77,6 @@ void ColorMuzik() {
 }
 
 //****************************************************************************************
-// --- Максимальный уровень восьми полос ---
-//****************************************************************************************
-// Для шкалы VU берём уровень со спадом.
-static uint8_t maxBandLevel(const BandData* bands) {
-  uint8_t highest = 0;
-  for (int i = 0; i < NUM_BANDS; ++i) highest = std::max(highest, bands[i].level);
-  return highest;
-}
-
-//****************************************************************************************
 // --- Настройки стробоскопа ---
 //****************************************************************************************
 // Справа налево выбираем каналы 1–8. Например, 0b00000101 — первый и третий.
@@ -148,23 +138,61 @@ void effect_Stroboscope() {
 }
 
 //****************************************************************************************
-// --- Эффект «VU-метр». Две шкалы с градиентом ---
+// --- Настройки VU-метра ---
 //****************************************************************************************
-void effect_VuMeter_Gradient(BandData* band_data) {
+#define VU_REPEATS 2          // Число шкал на ленте, 1…30 при минимальной длине 60.
+#define VU_DECAY_MS 320       // Спад шкалы от 255 до 0, мс. При 0 повторяем RMS.
+#define VU_PEAK_HOLD_MS 300   // Удержание максимума, мс. При 0 отключаем отметку.
+#define VU_PEAK_DECAY_MS 320  // Спад отметки от 255 до 0, мс. При 0 сразу возвращаем к шкале.
+#define VU_PEAK_COLOR WHITE   // Цвет отметки за пределами градиента.
+static_assert(VU_REPEATS >= 1 && VU_REPEATS <= 30);
+static_assert(VU_DECAY_MS >= 0 && VU_PEAK_HOLD_MS >= 0 && VU_PEAK_DECAY_MS >= 0);
 
-    const int NUM_REPEATS = 2;   // Сколько раз повторить VU-метр на ленте
-    const uint8_t max_level = maxBandLevel(band_data);
+static struct {
+  float level, peak;
+  uint32_t holdMs;
+  uint8_t maximum;
+} vu;
 
-    const int segmentLength = NUM_LEDS / NUM_REPEATS;
+//****************************************************************************************
+// --- Обновление шкалы и отметки по общей громкости каждые 4 мс ---
+//****************************************************************************************
+static void updateVu(uint8_t rms) {
+  constexpr int step = Analyzer::beatStepMs;
+  constexpr float drop = VU_DECAY_MS ? 255.f * step / VU_DECAY_MS : 255.f;
+  constexpr float peakDrop = VU_PEAK_DECAY_MS ? 255.f * step / VU_PEAK_DECAY_MS : 255.f;
+  vu.level = fmaxf(rms, vu.level - drop);
+  // Пока RMT передаёт кадр, сохраняем даже короткий всплеск RMS.
+  vu.maximum = std::max(vu.maximum, (uint8_t)lroundf(vu.level));
+  if (VU_PEAK_HOLD_MS == 0) return;
+  if (rms >= vu.peak) {
+    vu.peak = rms;
+    vu.holdMs = VU_PEAK_HOLD_MS;
+  } else if (vu.holdMs >= step) {
+    vu.holdMs -= step;
+  } else {
+    vu.holdMs = 0;
+    vu.peak = fmaxf(vu.level, vu.peak - peakDrop);
+  }
+}
+
+//****************************************************************************************
+// --- Эффект «VU-метр». Раскрываем плавающий градиент от центра каждой шкалы ---
+//****************************************************************************************
+void effect_VuMeter_Gradient() {
+    const uint8_t max_level = vu.maximum;
+    const int segmentLength = NUM_LEDS / VU_REPEATS;
     if (segmentLength == 0) return;
     const int halfSegment = segmentLength / 2;
 
     // Переводим уровень 0…255 в длину половины шкалы.
     int displayLength = map(max_level, 0, 255, 0, halfSegment);
 
+    const int peakLength = map(lroundf(vu.peak), 0, 255, 0, halfSegment);
+
     // Поверх фона рисуем заполненную часть шкалы.
 
-    for (int r = 0; r < NUM_REPEATS; r++) {
+    for (int r = 0; r < VU_REPEATS; r++) {
         // Находим центр каждого участка ленты.
         int segmentStart = r * segmentLength;
         int centerPixel = segmentStart + halfSegment;
@@ -188,6 +216,13 @@ void effect_VuMeter_Gradient(BandData* band_data) {
             170,                // Начальный тон (бирюзовый)
             0                   // Конечный тон (красный)
         );
+
+        // Обе половины начинаются с одного пикселя. Не перекрываем край градиента.
+        if (peakLength > displayLength) {
+            const int offset = peakLength - 1;
+            strip.setPixelColor(centerPixel + offset, VU_PEAK_COLOR, 255);
+            if (offset) strip.setPixelColor(centerPixel - offset, VU_PEAK_COLOR, 255);
+        }
     }
 }
 
