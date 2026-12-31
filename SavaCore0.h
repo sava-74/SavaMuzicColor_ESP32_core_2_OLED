@@ -185,20 +185,7 @@ static inline __attribute__((always_inline)) void loopCore0(uint32_t &lastDraw) 
   static uint32_t resultStart;
   static bool showResult;
   if (showResult && millis() - resultStart >= 3000) showResult = false;
-  if (xQueueReceive(spectra, &spectrum, 0) == pdTRUE) {
-#if SAVA_SERIAL && SAVA_RMS_DEBUG
-    // Печатаем с ядра дисплея, чтобы не задерживать чтение DMA.
-    const auto &r = spectrum.rms;
-    if (r.samples) {
-      Serial.printf("RMS dBFS=%.1f..%.1f cal=%d filter=%d ", r.low, r.high, r.calibrated, r.enabled);
-      if (r.calibrated) Serial.printf("noise=%.1f gate=%.1f ", r.noise / 10.0, r.limit / 10.0);
-      Serial.printf("pass=%d/%d level=%d..%d floor=%d ", r.passed, r.samples, r.minLevel, r.maxLevel, r.floorLevel);
-      if (r.frames) Serial.printf("bg=%d..%d ", r.minBg, r.maxBg);
-      else Serial.print("bg=-- ");
-      Serial.printf("master=%d%% idle=%d\n", r.brightness, spectrum.idle);
-    }
-#endif
-  }
+  xQueueReceive(spectra, &spectrum, 0);
   if (measuring && xQueueReceive(calibration, &audio, 0) == pdTRUE) {
     measuring = false;
     // Пока показываем пороги, ядро 1 уже обрабатывает музыку.
