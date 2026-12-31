@@ -85,7 +85,7 @@ static void accumulateEffects(const Analyzer::AudioLevels &levels, const bool *p
     // Короткий удар сохраняем до отправки кадра, даже если он занял одну порцию DMA.
     bands[i].isNewPeak |= peaks[i];
     bands[i].attack = std::max(bands[i].attack, raw[i]);
-    if (strobeActive) accumulateLevel(flashBackgroundDecay, i, levels.energy[i]);
+    if (strobeActive) accumulateLevel(flashBackgroundDecay, i, raw[i]);
     accumulateLevel(vuDecay, i, raw[i]);
     accumulateLevel(idleDecay, i, raw[i]);
     if (colorActive) {
