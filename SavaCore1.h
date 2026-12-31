@@ -169,7 +169,6 @@ static void handleCommand(const Command &cmd) {
       env->maximum[i] = 0;
     }
   }
-  const bool viewChanged = Analyzer::audio.view != cmd.sound.view;
   const bool gateChanged = Analyzer::audio.enabled != cmd.sound.enabled;
   Analyzer::audio = cmd.sound;
   if (cmd.type == INIT_DEVICE) {
@@ -187,13 +186,12 @@ static void handleCommand(const Command &cmd) {
     Analyzer::learning = true;
     Analyzer::gate.collected = Analyzer::musicSteps = 0;
   }
-  if (cmd.type != APPLY_SETTINGS || viewChanged || gateChanged)
+  if (cmd.type != APPLY_SETTINGS || gateChanged)
     resetEffects(releaseMs[cmd.sound.rate]);
   if (cmd.type != APPLY_SETTINGS)
     Analyzer::resetLevels();
-  // При смене режима или шумопорога начинаем отсчёт с нового уровня.
-  // Первый перепад за удар не принимаем.
-  else if (viewChanged || gateChanged)
+  // После переключения шумоподавления первый перепад за удар не принимаем.
+  else if (gateChanged)
     Analyzer::restartScale();
 }
 
@@ -208,7 +206,14 @@ static inline __attribute__((always_inline)) void loopCore1() {
   static uint32_t lastScreen;
   Command cmd;
   if (xQueueReceive(commands, &cmd, activeAudio ? 0 : portMAX_DELAY) == pdTRUE) {
+    const auto oldView = Analyzer::audio.view;
     handleCommand(cmd);
+    if (oldView != Analyzer::audio.view) {
+      // Начинаем новый кадр OLED. Гистерезис пика сохраняем для ленты.
+      memset(frame.levels, 0, sizeof(frame.levels));
+      auto &energy = Analyzer::gate.opened[1];
+      memset(energy, 0, sizeof(energy));
+    }
     if (!activeAudio) return;
   }
 #if SAVA_PERF
@@ -228,14 +233,15 @@ static inline __attribute__((always_inline)) void loopCore1() {
         frame.levels[i] = 0;
       }
     }
-    uint8_t raw[NUM_BANDS];
+    Analyzer::AudioLevels levels;
     bool peaks[NUM_BANDS];
-    Analyzer::update(raw, peaks);
+    Analyzer::update(levels, peaks);
+    const auto *screen = Analyzer::audio.view == 2 ? levels.energy : levels.peak;
     // Для дисплея выбираем максимумы за 40 мс прямо из FFT после шумопорога
     // и усиления. Спад каждого столбика рассчитываем на ядре 0 в SavaGFX_OLED.
     for (int i = 0; i < NUM_BANDS; ++i)
-      frame.levels[i] = std::max(frame.levels[i], raw[i]);
-    accumulateEffects(raw, peaks, band_data_copy);
+      frame.levels[i] = std::max(frame.levels[i], screen[i]);
+    accumulateEffects(levels.peak, peaks, band_data_copy);
   }
 #if SAVA_PERF
   Perf::levelsDone(calibrationBlock);

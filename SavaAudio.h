@@ -12,7 +12,7 @@ struct AudioSettings {
   bool operator==(const AudioSettings&) const = default;
   uint32_t key = 0x53415631;
   int8_t legacyGain = 0;      // Прежнее общее усиление для чтения старой EEPROM
-  uint8_t view = 1;           // 1 — пик, 2 — энергия для обоих выходов.
+  uint8_t view = 1;           // OLED: 1 — пик, 2 — энергия.
   uint8_t rate = 4;           // Сохранённый индекс спада ленты (0…5). Меню OLED его не меняет.
   uint8_t enabled = 0;
   uint8_t calibrated = 0;
@@ -108,9 +108,8 @@ static void measureBands() {
 // --- Выбор расчёта перед обходом бинов FFT ---
 //****************************************************************************************
 static void measureMusic() {
-  // При замере шума за один проход собираем оба набора порогов.
-  if (learning) measureBands<true, true>();
-  else if (audio.view == 2) measureBands<false, true>();
+  // Пик нужен ленте всегда. Энергию добавляем для OLED и замера шума.
+  if (learning || audio.view == 2) measureBands<true, true>();
   else measureBands<true, false>();
 }
 
@@ -164,13 +163,11 @@ static uint8_t previous[8];
 static uint8_t rebase;  // По одному биту на полосу, от младшего к старшему.
 
 //****************************************************************************************
-// --- Смена режима измерения или включение и отключение фильтра ---
+// --- Включение и отключение шумоподавления ---
 //****************************************************************************************
 static void restartScale() {
-  // После смены режима начинаем с закрытых полос.
-  // Для открытия используем полный порог, для закрытия — на 3 дБ ниже.
-  auto &opened = gate.opened[audio.view == 2];
-  memset(opened, 0, sizeof(opened));
+  // Обе шкалы начинаем с полного порога без гистерезиса.
+  memset(gate.opened, 0, sizeof(gate.opened));
   rebase = 0xFF;
 }
 
@@ -364,17 +361,30 @@ static bool learnBlock() {
 }
 
 //****************************************************************************************
-// --- Уровни восьми полос без спада и обнаружение новых пиков ---
+// --- Уровни восьми полос без сглаживания, 0–255 ---
 //****************************************************************************************
-static void update(uint8_t *levels, bool *peaks) {
-  const int m = audio.view == 2;
+struct AudioLevels {
+  uint8_t peak[8];
+  uint8_t energy[8];  // Заполняем только при выборе энергии на OLED.
+};
+
+//****************************************************************************************
+// --- Проверяем порог пика или энергии до усиления и пересчёта диапазона ---
+//****************************************************************************************
+static uint8_t applySettings(int mode, int band, float db) {
+  return gate.pass(mode, band, db) ? audio.bandLevel(band, db) : 0;
+}
+
+//****************************************************************************************
+// --- Рассчитываем уровни для ленты и OLED, отслеживаем рост пика ---
+//****************************************************************************************
+static void update(AudioLevels &levels, bool *peaks) {
   for (int i = 0; i < 8; ++i) {
-    const float db = m ? currentMusic.energy[i] : currentMusic.peak[i];
-    // Проверяем шумопорог до усиления.
-    levels[i] = gate.pass(m,i,db) ? audio.bandLevel(i, db) : 0;
+    levels.peak[i] = applySettings(0, i, currentMusic.peak[i]);
+    if (audio.view == 2) levels.energy[i] = applySettings(1, i, currentMusic.energy[i]);
     // После изменения шкалы запоминаем первый уровень без срабатывания по удару.
-    peaks[i] = !(rebase & (1u << i)) && levels[i] > previous[i]+25;
-    previous[i] = levels[i];
+    peaks[i] = !(rebase & (1u << i)) && levels.peak[i] > previous[i]+25;
+    previous[i] = levels.peak[i];
   }
   rebase = 0;
 }
