@@ -16,7 +16,8 @@ static uint8_t backgroundBrightness = 40;
 //****************************************************************************************
 static void setupColorDecay();
 void ColorMuzik();                                          // эффект ЦветМузыка
-void effect_Stroboscope(BandData* band_data);               // эффект Стробоскоп
+static void resetStrobe();
+void effect_Stroboscope(const BandData* band_data);         // эффект Стробоскоп
 void effect_VuMeter_Gradient(BandData* band_data);          // эффект VU-Метр Градиент
 void spawnSparks(BandData* band_data);                      // Создание искр для «Танцы+»
 void effect_DanceParty();                                   // эффект Танцы+
@@ -74,6 +75,7 @@ static void resetEffects(int ms) {
     env->drop = ms ? 255.0f * 4 / ms : 255.0f;
   }
   setupColorDecay();
+  resetStrobe();
 }
 
 //****************************************************************************************
@@ -87,13 +89,14 @@ static void accumulateLevel(EffectDecay &env, int i, uint8_t value) {
 //****************************************************************************************
 // --- Накопление уровней до готовности RMT ---
 //****************************************************************************************
-static void accumulateEffects(const Analyzer::AudioLevels &levels, const bool *peaks, BandData *bands, bool colorActive) {
+static void accumulateEffects(const Analyzer::AudioLevels &levels, const bool *peaks, BandData *bands,
+                              bool colorActive, bool strobeActive) {
   const auto *raw = levels.peak;
   for (int i = 0; i < NUM_BANDS; ++i) {
     // Короткий удар сохраняем до отправки кадра, даже если он занял одну порцию DMA.
     bands[i].isNewPeak |= peaks[i];
     bands[i].attack = std::max(bands[i].attack, raw[i]);
-    accumulateLevel(flashBackgroundDecay, i, raw[i]);
+    if (strobeActive) accumulateLevel(flashBackgroundDecay, i, levels.energy[i]);
     accumulateLevel(vuDecay, i, raw[i]);
     accumulateLevel(idleDecay, i, raw[i]);
     if (colorActive) {
@@ -253,12 +256,16 @@ static inline __attribute__((always_inline)) void loopCore1() {
     colorAccent = {{}, {}, colorAccent.drop};
   }
   wasColorActive = colorActive;
-  const bool listenBeat = effect_to_draw == 1 && !previewActive && !Analyzer::learning;
-  static bool wasListening;
-  if (listenBeat != wasListening || (listenBeat && (Analyzer::rebase & BEAT_CHANNELS)))
+  const bool strobeActive = effect_to_draw == 1 && !previewActive && !Analyzer::learning;
+  static bool wasStrobeActive;
+  if (strobeActive != wasStrobeActive) {
+    resetStrobe();
     Analyzer::resetBeat();
-  wasListening = listenBeat;
-  const bool needEnergy = colorActive || listenBeat || Analyzer::audio.view == 2;
+  } else if (strobeActive && (Analyzer::rebase & BEAT_CHANNELS)) {
+    Analyzer::resetBeat();
+  }
+  wasStrobeActive = strobeActive;
+  const bool needEnergy = colorActive || strobeActive || Analyzer::audio.view == 2;
   if (Analyzer::needEnergy && !needEnergy) {
     auto &energy = Analyzer::gate.opened[1];
     memset(energy, 0, sizeof(energy));
@@ -280,13 +287,13 @@ static inline __attribute__((always_inline)) void loopCore1() {
     Analyzer::AudioLevels levels;
     bool peaks[NUM_BANDS];
     Analyzer::update(levels, peaks);
-    if (listenBeat) Analyzer::updateBeat(levels.energy);
+    if (strobeActive) Analyzer::updateBeat(levels.energy);
     const auto *screen = Analyzer::audio.view == 2 ? levels.energy : levels.peak;
     // Для дисплея выбираем максимумы за 40 мс прямо из FFT после шумопорога
     // и усиления. Спад каждого столбика рассчитываем на ядре 0 в SavaGFX_OLED.
     for (int i = 0; i < NUM_BANDS; ++i)
       frame.levels[i] = std::max(frame.levels[i], screen[i]);
-    accumulateEffects(levels, peaks, band_data_copy, colorActive);
+    accumulateEffects(levels, peaks, band_data_copy, colorActive, strobeActive);
   }
 #if SAVA_PERF
   Perf::levelsDone(calibrationBlock);
@@ -337,7 +344,8 @@ static inline __attribute__((always_inline)) void loopCore1() {
 
   // После 20 с тишины переходим на кометы.
   FlagIDLE = !idleTimer.TOF(IDLE_TIMEOUT, soundPresent);
-  if (FlagIDLE && listenBeat) Analyzer::getBeat();
+  // Пока идут кометы, не переносим удар на следующий кадр стробоскопа.
+  if (FlagIDLE && strobeActive) Analyzer::getBeat();
   if (previewMode == BEGIN_BRIGHTNESS) {
     // Общую яркость применяем один раз в show(). Цвет и яркость фона не учитываем.
     strip.fill(WHITE);
@@ -345,7 +353,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
     // Показываем только фон. При выборе «Выкл.» в палитре уже стоит чёрный.
     strip.fillColor(backgr_colors[ledSettings.backgroundColor], backgroundBrightness);
   } else if (!FlagIDLE) {
-    if (effect_to_draw != 0)
+    if (effect_to_draw > 1)
       strip.fillColor(backgr_colors[ledSettings.backgroundColor], backgroundBrightness);
     switch(effect_to_draw){
         case 0:

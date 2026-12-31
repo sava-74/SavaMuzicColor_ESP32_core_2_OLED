@@ -87,17 +87,40 @@ static uint8_t maxBandLevel(const BandData* bands) {
 }
 
 //****************************************************************************************
+// --- Настройки стробоскопа ---
+//****************************************************************************************
+#define STROBE_FLASH_MS 40  // Белая вспышка, мс. Отсчитываем от первого белого кадра.
+#define STROBE_DECAY_MS 160 // Полный спад яркости фона, мс. Шаг анализа 4 мс.
+static_assert(STROBE_FLASH_MS > 0 && STROBE_DECAY_MS > 0);
+static uint32_t flashStarted;
+static bool flashActive;
+
+//****************************************************************************************
+// --- Гасим вспышку и настраиваем спад фона ---
+//****************************************************************************************
+static void resetStrobe() {
+  flashActive = false;
+  flashBackgroundDecay = {};
+  flashBackgroundDecay.drop = 255.0f * Analyzer::beatStepMs / STROBE_DECAY_MS;
+}
+
+//****************************************************************************************
 // --- Эффект «Стробоскоп» ---
 //****************************************************************************************
-void effect_Stroboscope(BandData* band_data) {
-
-    if (Analyzer::getBeat()) {
-        strip.fill(WHITE);
-        return;
-    }
-    // Между вспышками меняем яркость фона по самой громкой полосе.
-    const uint8_t max_level = maxBandLevel(band_data);
-    strip.fillColor(backgr_colors[ledSettings.backgroundColor], std::max(max_level, backgroundBrightness));
+void effect_Stroboscope(const BandData* band_data) {
+  const uint32_t now = millis();
+  if (Analyzer::getBeat()) {
+    flashStarted = now;
+    flashActive = true;
+  }
+  if (flashActive && now - flashStarted < STROBE_FLASH_MS) {
+    strip.fill(WHITE);
+    return;
+  }
+  flashActive = false;
+  // Во время вспышки продолжаем следить за энергией всех восьми полос.
+  const uint8_t brightness = std::max(maxBandLevel(band_data), backgroundBrightness);
+  strip.fillColor(backgr_colors[ledSettings.backgroundColor], brightness);
 }
 
 //****************************************************************************************
