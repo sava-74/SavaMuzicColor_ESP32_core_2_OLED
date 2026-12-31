@@ -215,103 +215,134 @@ void effect_VuMeter_Gradient() {
 }
 
 //****************************************************************************************
-// --- Настройки эффекта «Живые искры» ---
+// --- Настройки эффекта «Танцы плюс» ---
 //****************************************************************************************
-// За основу берём Dance Party из Lumazoid (Michael Krumpus, nootropic design).
-// Вариант vizualizator_193 — доработка Electronic forces, GNU GPL.
+// Адаптируем Dance Party из Lumazoid (Michael Krumpus, nootropic design, GNU GPL).
+// Исходник vizualizator_193.ino.h, доработка Electronic forces.
 // https://github.com/nootropicdesign/lumazoid
-#define N_SPARKS 25              // Число одновременно летящих пар, 1…255.
-#define SPARK_DECAY_FRAMES 6     // Интервал снижения пика канала на одну ступень, 1…255 кадров.
-#define SPARK_FAST_LEVEL 150     // При силе выше порога движемся на пиксель за кадр, 0…255.
-// Нижняя и верхняя границы силы искры по каналам 1…8, в ступенях 0…20.
-constexpr uint8_t sparkMin[NUM_BANDS] = {8, 8, 4, 4, 4, 4, 6, 6};
-constexpr uint8_t sparkMax[NUM_BANDS] = {20, 20, 8, 8, 8, 8, 12, 12};
-static_assert(N_SPARKS >= 1 && N_SPARKS <= 255);
-static_assert(SPARK_DECAY_FRAMES >= 1 && SPARK_DECAY_FRAMES <= 255);
-static_assert(SPARK_FAST_LEVEL >= 0 && SPARK_FAST_LEVEL <= 255);
+#define DANCE_FRAME_MS 20     // Интервал движения и анализа, 4…1000 мс, шаг 4 мс.
+#define DANCE_BANDS 8         // Число каналов от первого, 1…8.
+#define DANCE_DECAY 6         // Интервал снижения пика на ступень, 1…255 кадров эффекта.
+constexpr int dancePairs = 25;
+constexpr int danceHistory = 5;
+constexpr uint8_t danceMin[NUM_BANDS] = {8, 8, 4, 4, 4, 4, 6, 6};
+constexpr uint8_t danceMax[NUM_BANDS] = {20, 20, 8, 8, 8, 8, 12, 12};
+static_assert(DANCE_BANDS >= 1 && DANCE_BANDS <= NUM_BANDS);
+static_assert(DANCE_DECAY >= 1 && DANCE_DECAY <= 255);
+static_assert(DANCE_FRAME_MS >= Analyzer::beatStepMs && DANCE_FRAME_MS <= 1000 &&
+              DANCE_FRAME_MS % Analyzer::beatStepMs == 0);
 
 //****************************************************************************************
-// --- Состояние пар искр и пиков восьми каналов ---
+// --- История полос и возраст пар в кадрах эффекта ---
 //****************************************************************************************
-struct Spark {
-  uint16_t age;      // Возраст в кадрах. Для 600 пикселей нужно до 375 кадров.
-  uint8_t band;
-  uint8_t strength;  // 1…255, при нуле место свободно.
+struct DanceBand {
+  uint8_t samples[danceHistory] = {};
+  int low = 0, high = 512;
+  uint8_t peak = 0;
 };
-static Spark sparks[N_SPARKS];
-static uint8_t sparkPeak[NUM_BANDS], sparkCounter, lastSpark;
-static bool sparksRunning;
-static int sparkLeft, sparkRight, sparkMaxAge;
+
+struct DancePair {
+  uint16_t age; // На ленте из 600 пикселей отсчитываем до 375 кадров.
+  uint8_t channel, magnitude;
+  uint16_t offset;
+  uint8_t light;
+};
+
+struct DanceState {
+  DanceBand bands[DANCE_BANDS];
+  DancePair pairs[dancePairs];
+  int index, decay, last, wait;
+  bool active;
+};
+static DanceState dance;
+static int danceCenter, danceLifetime;
 
 //****************************************************************************************
-// --- Инициализация эффекта «Живые искры» по длине ленты ---
+// --- Инициализация эффекта «Танцы плюс» по длине ленты ---
 //****************************************************************************************
-static void setupSparkGeometry(int count) {
-  sparkLeft = (count - 1) / 2;
-  sparkRight = count / 2;
-  sparkMaxAge = count / 2 + count / 8;
+static void setupDance(int count) {
+  danceCenter = count / 2;
+  danceLifetime = count / 2 + count / 8;
 }
 
 //****************************************************************************************
-// --- Сброс искр при выходе из эффекта и перезапуске анализа ---
+// --- Поиск нового пика относительно последних пяти измерений полосы ---
 //****************************************************************************************
-static void resetSparks() {
-  memset(sparks, 0, sizeof(sparks));
-  memset(sparkPeak, 0, sizeof(sparkPeak));
-  sparkCounter = lastSpark = 0;
-  sparksRunning = false;
-}
-
-//****************************************************************************************
-// --- Запуск пары при превышении запомненного пика канала ---
-//****************************************************************************************
-static void spawnSparks(const BandData *bands) {
-  // Возраст и спад отсчитываем по кадрам ленты, пропуски из-за занятого RMT не считаем.
-  if (++sparkCounter >= SPARK_DECAY_FRAMES) {
-    sparkCounter = 0;
-    for (auto &peak : sparkPeak) if (peak) --peak;
+static int danceMagnitude(int i, uint8_t sample, bool decay) {
+  DanceBand &b = dance.bands[i];
+  if (decay && b.peak) --b.peak;
+  b.samples[dance.index] = sample;
+  int low = sample, high = sample;
+  for (int v : b.samples) {
+    low = std::min(low, v);
+    high = std::max(high, v);
   }
-  for (int i = 0; i < NUM_BANDS; ++i) {
-    // Переводим линейный максимум за кадр из 0…255 в 0…20 только для этого эффекта.
-    const int level = bands[i].attack * 20 / 255;
-    if (level <= sparkPeak[i]) continue;
-    sparkPeak[i] = level;
-    const int low = sparkMin[i], high = sparkMax[i];
-    if (level < low || high <= low) continue;
-    const int strength = 1 + (std::min(level, high) - low) * 254 / (high - low);
+  // Оставляем размах не меньше восьми единиц. За кадр учитываем 1/8 новых границ.
+  b.low = (7 * b.low + low) >> 3;
+  b.high = (7 * b.high + std::max(high, low + 8)) >> 3;
+  const int relative = 5 * (sample - b.low) / (b.high - b.low);
+  const int level = constrain(relative, 0, 20);
+  if (level <= b.peak) return 0;
+  b.peak = level;
+  const int first = danceMin[i], last = danceMax[i];
+  if (level < first) return 0;
+  return 1 + (std::min(level, last) - first) * 254 / (last - first);
+}
 
-    // Если все пары в полёте, повторно используем последнее занятое место.
-    for (int j = 0; j < N_SPARKS; ++j) {
-      if (!sparks[j].strength) {
-        lastSpark = j;
+//****************************************************************************************
+// --- Запуск и движение пар с шагом по времени звука ---
+//****************************************************************************************
+static void updateDance(const uint8_t *levels) {
+  // При 32 кГц получаем 128 отсчётов за 4 мс. За 20 мс делаем один шаг
+  // независимо от числа отправок RMT. Берём текущие уровни без накопления максимумов.
+  dance.active = true;
+  if (dance.wait) {
+    --dance.wait;
+    return;
+  }
+  dance.wait = DANCE_FRAME_MS / Analyzer::beatStepMs - 1;
+  const bool decay = ++dance.decay == DANCE_DECAY;
+  if (decay) dance.decay = 0;
+
+  // Возраст 0 оставляем первому кадру пары в центре ленты.
+  for (auto &pair : dance.pairs)
+    if (pair.magnitude) ++pair.age;
+  for (int i = 0; i < DANCE_BANDS; ++i) {
+    const int magnitude = danceMagnitude(i, levels[i], decay);
+    if (!magnitude) continue;
+    // Если свободных мест нет, используем место последней запущенной пары.
+    for (int j = 0; j < dancePairs; ++j) {
+      if (!dance.pairs[j].magnitude) {
+        dance.last = j;
         break;
       }
     }
-    sparks[lastSpark] = {0, uint8_t(i), uint8_t(strength)};
+    dance.pairs[dance.last] = {0, uint8_t(i), uint8_t(magnitude), 0, 255};
+  }
+  dance.index = (dance.index + 1) % danceHistory;
+  for (auto &pair : dance.pairs) {
+    if (!pair.magnitude) continue;
+    const int speed = pair.magnitude > 150 ? 255 : 127 + pair.magnitude / 2;
+    pair.offset = pair.age * speed / 255;
+    if (pair.age >= danceLifetime || pair.offset >= danceCenter) pair.magnitude = 0;
+    else pair.light = 255 * (danceLifetime - pair.age) / danceLifetime;
   }
 }
 
 //****************************************************************************************
-// --- Живые искры. По одной точке от центра к каждому краю ---
+// --- Танцы плюс. Вывод зеркальных точек с затуханием по возрасту ---
 //****************************************************************************************
-static void effectSparks(const BandData *bands) {
-  sparksRunning = true;
-  spawnSparks(bands);
-  for (auto &s : sparks) {
-    if (!s.strength) continue;
-    // Сила пика задаёт скорость, а яркость уменьшаем только с возрастом.
-    const int pos = s.strength > SPARK_FAST_LEVEL ? s.age :
-                    (127 + s.strength / 2) * s.age / 255;
-    if (pos > sparkLeft || s.age >= sparkMaxAge) {
-      s.strength = 0;
-      continue;
-    }
-    const uint8_t light = 255 * (sparkMaxAge - s.age) / sparkMaxAge;
-    strip.setPixelColor(sparkLeft - pos, channel_colors[s.band], light);
-    if (sparkLeft - pos != sparkRight + pos)
-      strip.setPixelColor(sparkRight + pos, channel_colors[s.band], light);
-    ++s.age;
+static void drawDance() {
+  strip.clear();
+  bool silence = true;
+  for (const auto &pair : dance.pairs) {
+    if (!pair.magnitude) continue;
+    silence = false;
+    const uint32_t color = channel_colors[pair.channel];
+    strip.setPixelColor(danceCenter + pair.offset, color, pair.light);
+    strip.setPixelColor(danceCenter - 1 - pair.offset, color, pair.light);
   }
+  if (silence) strip.fillColor(backgr_colors[ledSettings.backgroundColor], backgroundBrightness);
 }
 
 //****************************************************************************************

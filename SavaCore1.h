@@ -64,7 +64,7 @@ static void resetEffects(int ms) {
     env->drop = ms ? 255.0f * 4 / ms : 255.0f;
   }
   vu = {};
-  resetSparks();
+  dance = {};
   setupColorDecay();
   resetStrobe();
 }
@@ -179,9 +179,9 @@ static void handleCommand(const Command &cmd) {
     setupVuGeometry(NUM_LEDS);
 
     //****************************************************************************************
-    // --- Инициализация эффекта «Живые искры» по длине ленты из EEPROM ---
+    // --- Инициализация эффекта «Танцы плюс» по длине ленты из EEPROM ---
     //****************************************************************************************
-    setupSparkGeometry(NUM_LEDS);
+    setupDance(NUM_LEDS);
 
     Analyzer::check(strip.begin(NUM_LEDS, LED_PIN) ? ESP_OK : ESP_FAIL, "RMT");
     strip.setGammaCorrection(true);
@@ -282,6 +282,8 @@ static inline __attribute__((always_inline)) void loopCore1() {
     Analyzer::AudioLevels levels;
     bool peaks[NUM_BANDS];
     Analyzer::update(levels, peaks, vuActive ? vuRmsScale : Analyzer::rmsScale);
+    if (effect_to_draw == 3 && !previewActive) updateDance(levels.peak);
+    else if (dance.active) dance = {};
     if (strobeActive && STROBE_FLASH_ENABLED) strobeBeat.updateBeat(levels.energy);
     if (vuActive) updateVu(levels.rms);
     if (strobeRms) updateStrobeBackground(levels.rms);
@@ -337,7 +339,6 @@ static inline __attribute__((always_inline)) void loopCore1() {
   FlagIDLE = !idleTimer.TOF(IDLE_TIMEOUT, soundPresent);
   // Пока идут кометы, не переносим удар на следующий кадр стробоскопа.
   if (FlagIDLE && strobeActive) strobeBeat.getBeat();
-  if (sparksRunning && (effect_to_draw != 3 || previewActive || FlagIDLE)) resetSparks();
   if (previewMode == BEGIN_BRIGHTNESS) {
     // Общую яркость применяем один раз в show(). Цвет и яркость фона не учитываем.
     strip.fill(WHITE);
@@ -345,7 +346,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
     // Показываем только фон. При выборе «Выкл.» в палитре уже стоит чёрный.
     strip.fillColor(backgr_colors[ledSettings.backgroundColor], backgroundBrightness);
   } else if (!FlagIDLE) {
-    if (effect_to_draw > 1)
+    if (effect_to_draw == 2 || effect_to_draw == 4)
       strip.fillColor(backgr_colors[ledSettings.backgroundColor], backgroundBrightness);
     switch(effect_to_draw){
         case 0:
@@ -358,7 +359,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
           effect_VuMeter_Gradient();
         break;
         case 3:
-          effectSparks(band_data_copy);
+          drawDance();
         break;
         case 4:
           spawnStars(band_data_copy);
