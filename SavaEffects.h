@@ -45,19 +45,15 @@ Star starPool[MAX_STARS]; // Состояние звёзд
 //****************************************************************************************
 void ColorMuzik() {
   const uint32_t background = backgr_colors[ledSettings.backgroundColor];
-  const int range = std::max(1, 255 - COLOR_MUSIC_THRESHOLD);
   for (int band = 0; band < NUM_BANDS; ++band) {
     const int base = (colorBase.maximum[band] * COLOR_MUSIC_BASE_PERCENT + 50) / 100;
     const int level = std::max(base, int(colorAccent.maximum[band]));
-    const int weight = std::max(0, level - COLOR_MUSIC_THRESHOLD);
-    // При нулевом весе повторяем яркость fillColor(). Гамму применяем в show().
-    uint32_t color = 0;
-    for (int shift = 0; shift <= 16; shift += 8) {
-      const int bg = (((background >> shift) & 255) * backgroundBrightness) >> 8;
-      const int fg = (channel_colors[band] >> shift) & 255;
-      color |= uint32_t((bg * (range - weight) + fg * weight + range / 2) / range) << shift;
-    }
-    for (int i = band; i < NUM_LEDS; i += NUM_BANDS) strip.setPixel(i, color);
+    // Выше порога полностью заменяем фон цветом канала.
+    const bool active = level > COLOR_MUSIC_THRESHOLD;
+    const uint32_t color = active ? channel_colors[band] : background;
+    const uint8_t brightness = active ? level : backgroundBrightness;
+    for (int i = band; i < NUM_LEDS; i += NUM_BANDS)
+      strip.setPixelColor(i, color, brightness);
   }
 }
 
