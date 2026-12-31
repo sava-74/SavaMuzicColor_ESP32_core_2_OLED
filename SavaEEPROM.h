@@ -54,7 +54,7 @@ void loadSettings() {
     currentSettings.brightness = constrain(currentSettings.brightness, 50, 100);
     if (currentSettings.currentEffect >= NUM_EFFECTS) currentSettings.currentEffect = 0;
     if (currentSettings.backgroundColor >= NUM_BG_OPTIONS) currentSettings.backgroundColor = NUM_BG_OPTIONS - 1;
-    if (currentSettings.numLeds < 60 || currentSettings.numLeds > MAX_LEDS) currentSettings.numLeds = 60;
+    if (currentSettings.numLeds < 60 || currentSettings.numLeds > MAX_LEDS) currentSettings.numLeds = DEFAULT_LEDS;
 
     AudioSettings saved;
     linearStore.get(24, saved);
@@ -93,7 +93,7 @@ void loadSettings() {
     currentSettings.brightness = 100;
     currentSettings.currentEffect = 0;
     currentSettings.backgroundColor = NUM_BG_OPTIONS - 1;
-    currentSettings.numLeds = 60;
+    currentSettings.numLeds = DEFAULT_LEDS;
 
     saveSettings();
   }
