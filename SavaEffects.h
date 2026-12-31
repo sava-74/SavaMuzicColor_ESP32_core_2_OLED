@@ -144,6 +144,13 @@ void effect_Stroboscope() {
   const uint8_t level = lroundf(strobeLevel);
   const uint8_t music = level > STROBE_THRESHOLD ? (level * STROBE_BASE_PERCENT + 50) / 100 : 0;
   const uint8_t brightness = std::max(music, backgroundBrightness);
+#if SAVA_SERIAL && SAVA_RMS_DEBUG
+  if (Analyzer::needRms) {
+    ++rmsReport.frames;
+    rmsReport.minBg = std::min(rmsReport.minBg, brightness);
+    rmsReport.maxBg = std::max(rmsReport.maxBg, brightness);
+  }
+#endif
   strip.fillColor(backgr_colors[ledSettings.backgroundColor], brightness);
 }
 

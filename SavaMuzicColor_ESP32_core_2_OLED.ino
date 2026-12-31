@@ -16,6 +16,10 @@
 #define SAVA_SERIAL 1
 #endif
 
+#ifndef SAVA_RMS_DEBUG
+#define SAVA_RMS_DEBUG 1 // Временно выводим замеры фона стробоскопа в Serial.
+#endif
+
 // SAVA_PERF = 1 — выводим отчёт за минуту, 0 — оставляем только служебные сообщения.
 #if !SAVA_SERIAL
 #undef SAVA_PERF
@@ -157,7 +161,24 @@ struct Command {
   Settings settings;
   AudioSettings sound;
 };
+#if SAVA_SERIAL && SAVA_RMS_DEBUG
+//****************************************************************************************
+// --- За полсекунды собираем уровни звука и яркость перед общей регулировкой ленты ---
+//****************************************************************************************
+struct RmsReport {
+  int samples = 0, passed = 0, frames = 0;
+  float low = 1, high = -121;
+  uint8_t minLevel = 255, maxLevel = 0, minBg = 255, maxBg = 0;
+  int noise = 0, limit = 0;
+  bool calibrated = false, enabled = false;
+  uint8_t floorLevel = 0, brightness = 0;
+};
+static RmsReport rmsReport;
+#endif
 struct Spectrum {
+#if SAVA_SERIAL && SAVA_RMS_DEBUG
+  RmsReport rms;
+#endif
   uint8_t levels[NUM_BANDS]; // Максимумы за 40 мс, диапазон 0…255.
   int16_t noise[2][NUM_BANDS]; // Пик и энергия до фильтрации, десятые доли дБFS.
   bool idle;

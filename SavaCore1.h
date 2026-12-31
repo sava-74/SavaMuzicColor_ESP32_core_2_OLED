@@ -283,6 +283,17 @@ static inline __attribute__((always_inline)) void loopCore1() {
     Analyzer::update(levels, peaks);
     if (strobeActive) strobeBeat.updateBeat(levels.energy);
     if (needRms) updateStrobeBackground(levels.rms);
+#if SAVA_SERIAL && SAVA_RMS_DEBUG
+    if (needRms) {
+      auto &r = rmsReport;
+      ++r.samples;
+      r.low = std::min(r.low, Analyzer::rmsDb);
+      r.high = std::max(r.high, Analyzer::rmsDb);
+      r.minLevel = std::min(r.minLevel, levels.rms);
+      r.maxLevel = std::max(r.maxLevel, levels.rms);
+      r.passed += !Analyzer::gate.enabled || Analyzer::gate.rmsOpen;
+    } else if (rmsReport.samples) rmsReport = {};
+#endif
     const auto *screen = Analyzer::audio.view == 2 ? levels.energy : levels.peak;
     // Для дисплея выбираем максимумы за 40 мс прямо из FFT после шумопорога
     // и усиления. Спад каждого столбика рассчитываем на ядре 0 в SavaGFX_OLED.
@@ -303,6 +314,20 @@ static inline __attribute__((always_inline)) void loopCore1() {
         for (int i = 0; i < NUM_BANDS; ++i)
           frame.noise[m][i] = Analyzer::gate.noise[m][i][frame.progress - 1];
     }
+#if SAVA_SERIAL && SAVA_RMS_DEBUG
+    frame.rms.samples = 0;
+    if (needRms && rmsReport.samples >= 125) {
+      frame.rms = rmsReport;
+      auto &r = frame.rms;
+      r.calibrated = Analyzer::audio.rmsKey == RMS_KEY;
+      r.enabled = Analyzer::gate.enabled;
+      r.noise = Analyzer::audio.rmsNoise;
+      r.limit = r.noise + 10 * RMS_NOISE_CORRECTION_DB;
+      r.floorLevel = backgroundBrightness;
+      r.brightness = ledSettings.brightness;
+      rmsReport = {};
+    } else if (!needRms) rmsReport = {};
+#endif
     xQueueOverwrite(spectra, &frame);
     memset(frame.levels, 0, sizeof(frame.levels));
   }
