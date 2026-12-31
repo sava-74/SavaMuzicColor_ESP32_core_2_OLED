@@ -14,7 +14,7 @@ static uint8_t backgroundBrightness = 40;
 //****************************************************************************************
 // --- Функции эффектов ленты ---
 //****************************************************************************************
-void ColorMuzik(BandData* band_data);                       // эффект ЦветМузыка
+void ColorMuzik();                                          // эффект ЦветМузыка
 void effect_Stroboscope(BandData* band_data);               // эффект Стробоскоп
 void effect_VuMeter_Gradient(BandData* band_data);          // эффект VU-Метр Градиент
 void spawnSparks(BandData* band_data);                      // Создание искр для «Танцы+»
@@ -55,39 +55,56 @@ static bool activeAudio;
 //****************************************************************************************
 // --- Независимый спад цветомузыки, фона стробоскопа, VU-метра и контроля тишины ---
 //****************************************************************************************
-// Для каждой порции DMA обновляем все огибающие, в том числе в режиме «Авто».
-// При переключении эффект сразу получает свою историю за время звучания музыки.
+#define COLOR_MUSIC_THRESHOLD 0     // Порог свечения, 0–255. Ниже и на пороге оставляем фон.
+#define COLOR_MUSIC_BASE_PERCENT 50 // Доля энергии в базовом свечении, 0–100%.
+constexpr int COLOR_BASE_MS = 320;  // Полный спад базы, мс.
+constexpr int COLOR_ACCENT_MS = 80; // Полный спад акцента, мс.
+static_assert(COLOR_MUSIC_THRESHOLD >= 0 && COLOR_MUSIC_THRESHOLD <= 255);
+static_assert(COLOR_MUSIC_BASE_PERCENT >= 0 && COLOR_MUSIC_BASE_PERCENT <= 100);
 struct EffectDecay {
   float level[NUM_BANDS];
   uint8_t maximum[NUM_BANDS];
   float drop;
 };
-static EffectDecay colorDecay, flashBackgroundDecay, vuDecay, idleDecay;
-static EffectDecay* const envelopes[] = {&colorDecay, &flashBackgroundDecay, &vuDecay, &idleDecay};
+static EffectDecay colorBase, colorAccent, flashBackgroundDecay, vuDecay, idleDecay;
+static EffectDecay* const envelopes[] = {&colorBase, &colorAccent, &flashBackgroundDecay, &vuDecay, &idleDecay};
 
 //****************************************************************************************
 // --- Подготовка спада ленты при запуске и сброс при смене шкалы ---
 //****************************************************************************************
 static void resetEffects(int ms) {
-  // Пока сохраняем прежнее время спада каждого эффекта из настроек ленты.
   // Один шаг соответствует 128 отсчётам при 32 кГц, то есть 4 мс звука.
   for (auto *env : envelopes) {
     *env = {};
     env->drop = ms ? 255.0f * 4 / ms : 255.0f;
   }
+  colorBase.drop = 255.0f * 4 / COLOR_BASE_MS;
+  colorAccent.drop = 255.0f * 4 / COLOR_ACCENT_MS;
+}
+
+//****************************************************************************************
+// --- Сохраняем максимум за время передачи предыдущего кадра ленты ---
+//****************************************************************************************
+static void accumulateLevel(EffectDecay &env, int i, uint8_t value) {
+  env.level[i] = fmaxf(value, env.level[i] - env.drop);
+  env.maximum[i] = std::max(env.maximum[i], (uint8_t)lroundf(env.level[i]));
 }
 
 //****************************************************************************************
 // --- Накопление уровней до готовности RMT ---
 //****************************************************************************************
-static void accumulateEffects(const uint8_t *raw, const bool *peaks, BandData *bands) {
+static void accumulateEffects(const Analyzer::AudioLevels &levels, const bool *peaks, BandData *bands, bool colorActive) {
+  const auto *raw = levels.peak;
   for (int i = 0; i < NUM_BANDS; ++i) {
     // Короткий удар сохраняем до отправки кадра, даже если он занял одну порцию DMA.
     bands[i].isNewPeak |= peaks[i];
     bands[i].attack = std::max(bands[i].attack, raw[i]);
-    for (auto *env : envelopes) {
-      env->level[i] = fmaxf(raw[i], env->level[i] - env->drop);
-      env->maximum[i] = std::max(env->maximum[i], (uint8_t)lroundf(env->level[i]));
+    accumulateLevel(flashBackgroundDecay, i, raw[i]);
+    accumulateLevel(vuDecay, i, raw[i]);
+    accumulateLevel(idleDecay, i, raw[i]);
+    if (colorActive) {
+      accumulateLevel(colorBase, i, levels.energy[i]);
+      accumulateLevel(colorAccent, i, peaks[i] ? raw[i] : 0);
     }
   }
 }
@@ -209,10 +226,8 @@ static inline __attribute__((always_inline)) void loopCore1() {
     const auto oldView = Analyzer::audio.view;
     handleCommand(cmd);
     if (oldView != Analyzer::audio.view) {
-      // Начинаем новый кадр OLED. Гистерезис пика сохраняем для ленты.
+      // Начинаем новый кадр OLED, сохраняя оба порога для ленты.
       memset(frame.levels, 0, sizeof(frame.levels));
-      auto &energy = Analyzer::gate.opened[1];
-      memset(energy, 0, sizeof(energy));
     }
     if (!activeAudio) return;
   }
@@ -220,6 +235,36 @@ static inline __attribute__((always_inline)) void loopCore1() {
   Perf::tick(NUM_LEDS);
   const bool calibrationBlock = Analyzer::learning;
 #endif
+  // Выбираем эффект до FFT, чтобы на первом кадре «Цветомузыки» уже была энергия.
+  const bool previewActive = previewMode != END_PREVIEW;
+  uint8_t effect_to_draw = ledSettings.currentEffect;
+  if (effect_to_draw == 5) {
+    const uint32_t now = millis();
+    if (!autoRunning) {
+      autoRunning = true;
+      autoStarted = previewActive ? previewStarted : now;
+      autoEffect = 0;
+    } else if (!previewActive && now - autoStarted >= TIMERAUTOCYCLE) {
+      autoEffect = (autoEffect + 1) % 5;
+      autoStarted = now;
+    }
+    effect_to_draw = autoEffect;
+  } else {
+    autoRunning = false;
+  }
+  const bool colorActive = effect_to_draw == 0;
+  static bool wasColorActive;
+  if (wasColorActive && !colorActive) {
+    colorBase = {{}, {}, colorBase.drop};
+    colorAccent = {{}, {}, colorAccent.drop};
+  }
+  wasColorActive = colorActive;
+  const bool needEnergy = colorActive || Analyzer::audio.view == 2;
+  if (Analyzer::needEnergy && !needEnergy) {
+    auto &energy = Analyzer::gate.opened[1];
+    memset(energy, 0, sizeof(energy));
+  }
+  Analyzer::needEnergy = needEnergy;
   if (!Analyzer::nextBlock()) return;
   if (Analyzer::learning) {
     memset(band_data_copy, 0, sizeof(band_data_copy));
@@ -241,7 +286,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
     // и усиления. Спад каждого столбика рассчитываем на ядре 0 в SavaGFX_OLED.
     for (int i = 0; i < NUM_BANDS; ++i)
       frame.levels[i] = std::max(frame.levels[i], screen[i]);
-    accumulateEffects(levels.peak, peaks, band_data_copy);
+    accumulateEffects(levels, peaks, band_data_copy, colorActive);
   }
 #if SAVA_PERF
   Perf::levelsDone(calibrationBlock);
@@ -283,26 +328,9 @@ static inline __attribute__((always_inline)) void loopCore1() {
   // Суммируем восемь уровней (0…2040). При сумме выше 50 продлеваем работу эффекта.
   const int IDLE_LEVEL_THRESHOLD = 50;
   bool soundPresent = (totalLevelForIdleCheck > IDLE_LEVEL_THRESHOLD);
-  const bool previewActive = previewMode != END_PREVIEW;
-  uint8_t effect_to_draw = ledSettings.currentEffect;
-  if (effect_to_draw == 5) {
-    const uint32_t now = millis();
-    if (!autoRunning) {
-      autoRunning = true;
-      autoStarted = previewActive ? previewStarted : now;
-      autoEffect = 0;
-    } else if (!previewActive && now - autoStarted >= TIMERAUTOCYCLE) {
-      autoEffect = (autoEffect + 1) % 5;
-      autoStarted = now;
-    }
-    effect_to_draw = autoEffect;
-  } else {
-    autoRunning = false;
-  }
 
   // У искр и звёзд своё движение и гашение. Для них достаточно атаки и признака пика.
-  const EffectDecay *selected = effect_to_draw == 0 ? &colorDecay :
-                                effect_to_draw == 1 ? &flashBackgroundDecay :
+  const EffectDecay *selected = effect_to_draw == 1 ? &flashBackgroundDecay :
                                 effect_to_draw == 2 ? &vuDecay : nullptr;
   for (int i = 0; i < NUM_BANDS; ++i)
     band_data_copy[i].level = selected ? selected->maximum[i] : band_data_copy[i].attack;
@@ -316,10 +344,11 @@ static inline __attribute__((always_inline)) void loopCore1() {
     // Показываем только фон. При выборе «Выкл.» в палитре уже стоит чёрный.
     strip.fillColor(backgr_colors[ledSettings.backgroundColor], backgroundBrightness);
   } else if (!FlagIDLE) {
-    strip.fillColor(backgr_colors[ledSettings.backgroundColor], backgroundBrightness);
+    if (effect_to_draw != 0)
+      strip.fillColor(backgr_colors[ledSettings.backgroundColor], backgroundBrightness);
     switch(effect_to_draw){
         case 0:
-          ColorMuzik(band_data_copy);
+          ColorMuzik();
         break;
         case 1:
           effect_Stroboscope(band_data_copy);

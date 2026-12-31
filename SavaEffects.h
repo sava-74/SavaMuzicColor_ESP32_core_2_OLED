@@ -43,12 +43,21 @@ Star starPool[MAX_STARS]; // Состояние звёзд
 //****************************************************************************************
 // --- Эффект «Цвето-Музыка» ---
 //****************************************************************************************
-// Используем уровень 0…255 напрямую. При умножении на 2,5 переполнялся байт яркости.
-void ColorMuzik(BandData* band_data) {
-  for (int i = 0; i < NUM_LEDS; ++i) {
-    int channel = i % NUM_BANDS;
-    uint8_t brightness = band_data[channel].level;
-    if (brightness > 30) strip.setPixelColor(i, channel_colors[channel], brightness);
+void ColorMuzik() {
+  const uint32_t background = backgr_colors[ledSettings.backgroundColor];
+  const int range = std::max(1, 255 - COLOR_MUSIC_THRESHOLD);
+  for (int band = 0; band < NUM_BANDS; ++band) {
+    const int base = (colorBase.maximum[band] * COLOR_MUSIC_BASE_PERCENT + 50) / 100;
+    const int level = std::max(base, int(colorAccent.maximum[band]));
+    const int weight = std::max(0, level - COLOR_MUSIC_THRESHOLD);
+    // При нулевом весе повторяем яркость fillColor(). Гамму применяем в show().
+    uint32_t color = 0;
+    for (int shift = 0; shift <= 16; shift += 8) {
+      const int bg = (((background >> shift) & 255) * backgroundBrightness) >> 8;
+      const int fg = (channel_colors[band] >> shift) & 255;
+      color |= uint32_t((bg * (range - weight) + fg * weight + range / 2) / range) << shift;
+    }
+    for (int i = band; i < NUM_LEDS; i += NUM_BANDS) strip.setPixel(i, color);
   }
 }
 

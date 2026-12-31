@@ -79,6 +79,7 @@ struct MusicFrame {
 static MusicFrame currentMusic, heldMusic;
 static int musicSteps;
 static bool learning;
+static bool needEnergy;
 
 //****************************************************************************************
 // --- Расчёт пика и энергии полосы в дБFS ---
@@ -108,8 +109,8 @@ static void measureBands() {
 // --- Выбор расчёта перед обходом бинов FFT ---
 //****************************************************************************************
 static void measureMusic() {
-  // Пик нужен ленте всегда. Энергию добавляем для OLED и замера шума.
-  if (learning || audio.view == 2) measureBands<true, true>();
+  // Для OLED, эффекта и замера шума собираем энергию за тот же проход.
+  if (learning || needEnergy) measureBands<true, true>();
   else measureBands<true, false>();
 }
 
@@ -365,7 +366,7 @@ static bool learnBlock() {
 //****************************************************************************************
 struct AudioLevels {
   uint8_t peak[8];
-  uint8_t energy[8];  // Заполняем только при выборе энергии на OLED.
+  uint8_t energy[8];  // Заполняем по запросу OLED или эффекта.
 };
 
 //****************************************************************************************
@@ -381,7 +382,7 @@ static uint8_t applySettings(int mode, int band, float db) {
 static void update(AudioLevels &levels, bool *peaks) {
   for (int i = 0; i < 8; ++i) {
     levels.peak[i] = applySettings(0, i, currentMusic.peak[i]);
-    if (audio.view == 2) levels.energy[i] = applySettings(1, i, currentMusic.energy[i]);
+    if (needEnergy) levels.energy[i] = applySettings(1, i, currentMusic.energy[i]);
     // После изменения шкалы запоминаем первый уровень без срабатывания по удару.
     peaks[i] = !(rebase & (1u << i)) && levels.peak[i] > previous[i]+25;
     previous[i] = levels.peak[i];
