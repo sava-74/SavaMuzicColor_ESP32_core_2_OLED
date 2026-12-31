@@ -140,13 +140,18 @@ void effect_Stroboscope() {
 //****************************************************************************************
 // --- Настройки VU-метра ---
 //****************************************************************************************
+#define VU_SENSITIVITY 125    // Чувствительность VU-метра, 50…300 %. При 100 % оставляем исходный уровень RMS.
 #define VU_REPEATS 2          // Число шкал на ленте, 1…30 при минимальной длине 60.
 #define VU_DECAY_MS 320       // Спад шкалы от 255 до 0, мс. При 0 повторяем RMS.
 #define VU_PEAK_HOLD_MS 300   // Удержание максимума, мс. При 0 отключаем отметку.
 #define VU_PEAK_DECAY_MS 320  // Спад отметки от 255 до 0, мс. При 0 сразу возвращаем к шкале.
 #define VU_PEAK_COLOR WHITE   // Цвет отметки за пределами градиента.
+static_assert(VU_SENSITIVITY >= 50 && VU_SENSITIVITY <= 300);
 static_assert(VU_REPEATS >= 1 && VU_REPEATS <= 30);
 static_assert(VU_DECAY_MS >= 0 && VU_PEAK_HOLD_MS >= 0 && VU_PEAK_DECAY_MS >= 0);
+
+// При сборке учитываем чувствительность в коэффициенте RMS до округления уровня.
+constexpr float vuRmsScale = Analyzer::rmsScale * (VU_SENSITIVITY / 100.f);
 
 static struct {
   float level, peak;

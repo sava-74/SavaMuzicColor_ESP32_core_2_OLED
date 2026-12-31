@@ -270,7 +270,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
     }
     Analyzer::AudioLevels levels;
     bool peaks[NUM_BANDS];
-    Analyzer::update(levels, peaks);
+    Analyzer::update(levels, peaks, vuActive ? vuRmsScale : Analyzer::rmsScale);
     if (strobeActive && STROBE_FLASH_ENABLED) strobeBeat.updateBeat(levels.energy);
     if (vuActive) updateVu(levels.rms);
     if (strobeRms) updateStrobeBackground(levels.rms);

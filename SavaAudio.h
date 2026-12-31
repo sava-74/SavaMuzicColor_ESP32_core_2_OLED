@@ -195,8 +195,8 @@ struct MusicGate {
   //****************************************************************************************
   // --- Проверяем общий шум до усиления и переводим RMS в шкалу 0–255 ---
   //****************************************************************************************
-  uint8_t rmsLevel(float value) const {
-    return outputLevel(fmaxf(0.f, value - rmsLimit) * rmsScale);
+  uint8_t rmsLevel(float value, float factor) const {
+    return outputLevel(fmaxf(0.f, value - rmsLimit) * factor);
   }
 };
 
@@ -434,8 +434,8 @@ static uint8_t applySettings(int mode, int band, float value) {
 //****************************************************************************************
 // --- Рассчитываем уровни для ленты и OLED, отслеживаем рост пика ---
 //****************************************************************************************
-static void update(AudioLevels &levels, bool *peaks) {
-  if (needRms) levels.rms = gate.rmsLevel(rmsValue);
+static void update(AudioLevels &levels, bool *peaks, float rmsFactor) {
+  if (needRms) levels.rms = gate.rmsLevel(rmsValue, rmsFactor);
   for (int i = 0; i < 8; ++i) {
     levels.peak[i] = applySettings(0, i, currentMusic.peak[i]);
     if (needEnergy) levels.energy[i] = applySettings(1, i, currentMusic.energy[i]);
