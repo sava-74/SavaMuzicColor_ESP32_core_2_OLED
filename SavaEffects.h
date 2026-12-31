@@ -79,7 +79,7 @@ void ColorMuzik() {
 //****************************************************************************************
 // --- Максимальный уровень восьми полос ---
 //****************************************************************************************
-// Для фона стробоскопа и шкалы VU берём уровень со спадом.
+// Для шкалы VU берём уровень со спадом.
 static uint8_t maxBandLevel(const BandData* bands) {
   uint8_t highest = 0;
   for (int i = 0; i < NUM_BANDS; ++i) highest = std::max(highest, bands[i].level);
@@ -98,9 +98,9 @@ static uint8_t maxBandLevel(const BandData* bands) {
 #define STROBE_FLASH_ENABLED 0 // 0 — только фон, 1 — фон с белыми вспышками.
 #define STROBE_FLASH_MS 40  // Белая вспышка, мс. Отсчитываем от первого белого кадра.
 #define STROBE_DECAY_MS 160 // Полный спад фона, мс. Шаг 4 мс, 0 отключает спад.
-#define STROBE_BASE_PERCENT 100 // Доля пикового уровня для яркости фона, 0–100%.
-#define STROBE_THRESHOLD    0   // Порог пика после спада, 0–255. До порога оставляем яркость из меню.
 static_assert(STROBE_FLASH_ENABLED == 0 || STROBE_FLASH_ENABLED == 1);
+#define STROBE_BASE_PERCENT 100 // Доля уровня RMS для яркости фона, 0–100%.
+#define STROBE_THRESHOLD    0   // Порог RMS после спада, 0–255. До порога оставляем яркость из меню.
 static_assert(STROBE_FLASH_MS > 0 && STROBE_DECAY_MS >= 0);
 static_assert(STROBE_BASE_PERCENT >= 0 && STROBE_BASE_PERCENT <= 100);
 static_assert(STROBE_THRESHOLD >= 0 && STROBE_THRESHOLD <= 255);
@@ -108,20 +108,28 @@ static Analyzer::BeatDetector<BEAT_CHANNELS, BEAT_HISTORY_MS, BEAT_THRESHOLD,
                               BEAT_MIN_LEVEL, BEAT_PAUSE_MS> strobeBeat;
 static uint32_t flashStarted;
 static bool flashActive;
+static float strobeLevel;
+
+//****************************************************************************************
+// --- Обновляем яркость фона каждые 4 мс, в том числе во время вспышки ---
+//****************************************************************************************
+static void updateStrobeBackground(uint8_t rms) {
+  constexpr float drop = STROBE_DECAY_MS ? 255.f * Analyzer::beatStepMs / STROBE_DECAY_MS : 255.f;
+  strobeLevel = fmaxf(rms, strobeLevel - drop);
+}
 
 //****************************************************************************************
 // --- Гасим вспышку и настраиваем спад фона ---
 //****************************************************************************************
 static void resetStrobe() {
   flashActive = false;
-  flashBackgroundDecay = {};
-  flashBackgroundDecay.drop = STROBE_DECAY_MS ? 255.f * Analyzer::beatStepMs / STROBE_DECAY_MS : 255.f;
+  strobeLevel = 0;
 }
 
 //****************************************************************************************
 // --- Эффект «Стробоскоп» ---
 //****************************************************************************************
-void effect_Stroboscope(const BandData* band_data) {
+void effect_Stroboscope() {
   const uint32_t now = millis();
   if (strobeBeat.getBeat()) {
     flashStarted = now;
@@ -132,9 +140,9 @@ void effect_Stroboscope(const BandData* band_data) {
     return;
   }
   flashActive = false;
-  // После вспышки возвращаемся к текущему пику со спадом. Яркость из меню задаёт минимум.
-  const uint8_t peak = maxBandLevel(band_data);
-  const uint8_t music = peak > STROBE_THRESHOLD ? (peak * STROBE_BASE_PERCENT + 50) / 100 : 0;
+  // После вспышки возвращаемся к текущей громкости. Яркость из меню задаёт минимум.
+  const uint8_t level = lroundf(strobeLevel);
+  const uint8_t music = level > STROBE_THRESHOLD ? (level * STROBE_BASE_PERCENT + 50) / 100 : 0;
   const uint8_t brightness = std::max(music, backgroundBrightness);
   strip.fillColor(backgr_colors[ledSettings.backgroundColor], brightness);
 }
