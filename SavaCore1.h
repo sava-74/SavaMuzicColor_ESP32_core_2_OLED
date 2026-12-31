@@ -281,10 +281,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
     }
     Analyzer::AudioLevels levels;
     bool peaks[NUM_BANDS];
-    const uint8_t changedBands = Analyzer::rebase;
     Analyzer::update(levels, peaks, vuActive ? vuRmsScale : Analyzer::rmsScale);
-    if (effect_to_draw == 3 && !previewActive) collectSparkPeaks(levels.peak, changedBands);
-    else if (sparksRunning) resetSparks();
     if (strobeActive && STROBE_FLASH_ENABLED) strobeBeat.updateBeat(levels.energy);
     if (vuActive) updateVu(levels.rms);
     if (strobeRms) updateStrobeBackground(levels.rms);
@@ -340,6 +337,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
   FlagIDLE = !idleTimer.TOF(IDLE_TIMEOUT, soundPresent);
   // Пока идут кометы, не переносим удар на следующий кадр стробоскопа.
   if (FlagIDLE && strobeActive) strobeBeat.getBeat();
+  if (sparksRunning && (effect_to_draw != 3 || previewActive || FlagIDLE)) resetSparks();
   if (previewMode == BEGIN_BRIGHTNESS) {
     // Общую яркость применяем один раз в show(). Цвет и яркость фона не учитываем.
     strip.fill(WHITE);
@@ -360,7 +358,7 @@ static inline __attribute__((always_inline)) void loopCore1() {
           effect_VuMeter_Gradient();
         break;
         case 3:
-          effectSparks();
+          effectSparks(band_data_copy);
         break;
         case 4:
           spawnStars(band_data_copy);
